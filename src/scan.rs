@@ -35,6 +35,9 @@ pub fn par_for_each<T: Send, F: Fn(T) + Sync>(items: Vec<T>, threads: usize, f: 
     });
 }
 
+/// Nombre maximal d'adresses IP dans un scan.
+pub const MAX_HOSTS: u64 = 65_536;
+
 /// "192.168.1.0/24", "10.0.0.5-10.0.0.20", "10.0.0.5-20", "10.0.0.7" (séparés par des virgules).
 pub fn parse_hosts(s: &str) -> Result<Vec<Ipv4Addr>> {
     let mut out = Vec::new();
@@ -65,10 +68,12 @@ pub fn parse_hosts(s: &str) -> Result<Vec<Ipv4Addr>> {
         if b < a {
             bail!("plage inversée : {part}");
         }
-        out.extend((a..=b).map(Ipv4Addr::from));
-        if out.len() > 65_536 {
-            bail!("trop d'hôtes (max 65536)");
+        // Contrôle AVANT de construire la liste : « 0.0.0.0-255.255.255.255 » ferait sinon
+        // réserver ~17 Go (4,3 milliards d'adresses) avant d'être refusé.
+        if out.len() as u64 + u64::from(b - a) + 1 > MAX_HOSTS {
+            bail!("trop d'hôtes (max {MAX_HOSTS})");
         }
+        out.extend((a..=b).map(Ipv4Addr::from));
     }
     Ok(out)
 }
@@ -91,12 +96,22 @@ pub fn parse_u8_list(s: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Sonde une adresse esclave. Une réponse valide OU une exception prouve qu'un appareil répond.
+/// Exceptions renvoyées par une passerelle quand l'esclave visé est absent ou muet
+/// (0x0A : chemin indisponible, 0x0B : appareil cible sans réponse). Elles prouvent que la
+/// passerelle est là, pas l'appareil.
+fn is_gateway_exception(code: u8) -> bool {
+    matches!(code, 0x0A | 0x0B)
+}
+
+/// Sonde une adresse esclave. Une réponse valide OU une exception prouve qu'un appareil répond,
+/// sauf les exceptions de passerelle (0x0A / 0x0B), qui signalent justement son absence.
+/// `Ok(None)` : personne à cette adresse, la liaison reste utilisable ;
+/// `Err(_)` : pas de réponse exploitable (délai dépassé, trame illisible…).
 fn probe_unit(c: &mut Client) -> std::result::Result<Option<String>, Error> {
     match c.read_regs(FC_READ_HOLDING, 0, 1) {
         Ok(v) => Ok(Some(format!("FC03 @0 = {}", v[0]))),
+        Err(Error::Exception(code)) if is_gateway_exception(code) => Ok(None),
         Err(Error::Exception(code)) => Ok(Some(format!("exception 0x{code:02X}"))),
-        Err(Error::Timeout) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -141,7 +156,8 @@ pub fn scan_tcp(hosts: Vec<Ipv4Addr>, opt: &TcpScanOptions, on_found: &(dyn Fn(&
                     on_found(&f);
                     results.lock().unwrap().push(f);
                 }
-                Ok(None) | Err(_) => client = None, // flux possiblement désynchronisé : on reconnecte
+                Ok(None) => {} // passerelle : esclave absent, la connexion reste bonne
+                Err(_) => client = None, // flux possiblement désynchronisé : on reconnecte
             }
         }
     });
@@ -216,4 +232,39 @@ pub fn scan_serial(ports: Vec<String>, opt: &SerialScanOptions, on_found: &(dyn 
 
 pub fn resolve_or_err(s: &str) -> Result<SocketAddr> {
     resolve(s).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{Result as PResult, Transport};
+    use std::time::Instant;
+
+    #[test]
+    fn huge_ranges_rejected_without_allocating() {
+        let t = Instant::now();
+        assert!(parse_hosts("0.0.0.0-255.255.255.255").is_err());
+        assert!(parse_hosts("10.0.0.0-10.255.255.255").is_err());
+        // deux plages acceptables séparément, trop grandes ensemble
+        assert!(parse_hosts("10.0.0.0-10.0.255.255,10.1.0.0-10.1.0.1").is_err());
+        assert!(t.elapsed() < Duration::from_millis(100), "le refus doit être immédiat : {:?}", t.elapsed());
+        assert_eq!(parse_hosts("10.0.0.0-10.0.255.255").unwrap().len(), 65_536);
+    }
+
+    /// Esclave simulé qui répond par une exception donnée.
+    struct Exc(u8);
+    impl Transport for Exc {
+        fn request(&mut self, _unit: u8, pdu: &[u8]) -> PResult<Vec<u8>> {
+            Ok(vec![pdu[0] | 0x80, self.0])
+        }
+    }
+
+    #[test]
+    fn gateway_exceptions_mean_no_device() {
+        let probe = |code| probe_unit(&mut Client::new(Box::new(Exc(code)), 1)).unwrap();
+        assert_eq!(probe(0x0A), None, "passerelle : chemin indisponible");
+        assert_eq!(probe(0x0B), None, "passerelle : esclave muet");
+        assert!(probe(0x02).is_some(), "adresse illégale : l'appareil a bien répondu");
+        assert!(probe(0x01).is_some(), "fonction illégale : l'appareil a bien répondu");
+    }
 }
