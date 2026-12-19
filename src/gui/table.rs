@@ -23,7 +23,7 @@ fn grey() -> Color32 {
 }
 pub const ROW_H: f32 = 28.0;
 const HEAD_H: f32 = 26.0;
-const ACT_W: f32 = 52.0;
+const ACT_W: f32 = 100.0;
 
 /// Palette proposée pour les nouveaux groupes.
 pub const GROUP_COLORS: [[u8; 3]; 8] = [
@@ -272,12 +272,14 @@ pub struct TableOut {
     pub write_row: Option<usize>,
     /// (ligne déplacée, ligne visée) après un glisser-déposer
     pub moved: Option<(usize, usize)>,
+    /// Ligne dont la valeur brute a été cliquée (ouvre le tableau des lectures).
+    pub open_raw: Option<usize>,
 }
 
 /// Dessine la table. Les modifications sont faites directement dans `dev`.
 pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut {
     let lang = o.lang;
-    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None };
+    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None };
     let base = dev.conn.address_base.min(1);
     let dev_id = dev.id;
     let cols = column_list(&o.cols, o.mode);
@@ -327,7 +329,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             .header(HEAD_H, |mut h| {
                 for c in &cols {
                     h.col(|ui| {
-                        ui.strong(c.title(lang));
+                        ui.label(RichText::new(c.title(lang)).family(crate::style::semibold()).size(12.0).color(grey()));
                     });
                 }
             })
@@ -368,9 +370,15 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                         ui.label(RichText::new("⠿").color(grey())).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
                                     });
                                     match r {
-                                        Some(r) if r.ok => ui.label(RichText::new("✔").color(green()).strong()),
-                                        Some(r) => ui.label(RichText::new("✘").color(red()).strong()).on_hover_text(&r.detail),
-                                        None => ui.label(RichText::new("·").color(grey())),
+                                        Some(r) if r.ok => {
+                                            crate::style::status_icon(ui, "✔", green());
+                                        }
+                                        Some(r) => {
+                                            crate::style::status_icon(ui, "✘", red()).on_hover_text(&r.detail);
+                                        }
+                                        None => {
+                                            ui.label(RichText::new("·").color(grey()));
+                                        }
                                     };
                                 }
                                 Col::Name => {
@@ -464,7 +472,15 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Raw => {
                                     let raw = r.map(|r| r.raw.iter().map(|w| format!("{w:04X}")).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-                                    ui.label(RichText::new(raw).monospace().color(grey()));
+                                    if raw.is_empty() {
+                                        ui.label("");
+                                    } else {
+                                        let tip = lang.pick("Cliquer pour voir toutes les interprétations de ces registres", "Click to see every interpretation of these registers");
+                                        let resp = ui.add(egui::Label::new(RichText::new(raw).monospace().color(crate::style::pal().accent).underline()).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+                                        if resp.clicked() {
+                                            out.open_raw = Some(i);
+                                        }
+                                    }
                                 }
                             }
                         });
@@ -510,7 +526,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                             }
                             let can_write = regbee::write::writable(&dev.table[i]).is_ok();
-                            let wcol = if !can_write { grey() } else if o.write_on { red() } else { ui.visuals().text_color() };
+                            let wcol = if !can_write { grey() } else if o.write_on { red() } else { crate::style::pal().accent };
                             let wtip = if !can_write {
                                 lang.pick("Lecture seule : cette zone ne peut pas être écrite", "Read-only: this zone cannot be written")
                             } else if o.write_on {
@@ -518,10 +534,10 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                             } else {
                                 lang.pick("Écrire une valeur (l'écriture sera à activer une fois pour cet appareil)", "Write a value (writing must be enabled once for this device)")
                             };
-                            if ui.add_enabled(can_write, egui::Button::new(RichText::new("✎").color(wcol)).small()).on_hover_text(wtip).on_disabled_hover_text(wtip).clicked() {
+                            if ui.add_enabled(can_write, egui::Button::new(RichText::new(lang.pick("Écrire", "Write")).color(wcol).size(12.0)).small().fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, wcol))).on_hover_text(wtip).on_disabled_hover_text(wtip).clicked() {
                                 out.write_row = Some(i);
                             }
-                            if ui.small_button("🗑").on_hover_text(lang.pick("Supprimer la ligne", "Delete row")).clicked() {
+                            if ui.small_button("×").on_hover_text(lang.pick("Supprimer la ligne", "Delete row")).clicked() {
                                 out.remove = Some(i);
                             }
                         });
@@ -582,7 +598,7 @@ pub fn groups_editor(ui: &mut egui::Ui, dev: &mut Device, lang: Lang) {
             if ui.add(egui::TextEdit::singleline(&mut g.name).desired_width(140.0)).changed() {
                 renames.push((old, g.name.clone()));
             }
-            if ui.small_button("🗑").clicked() {
+            if ui.small_button("×").clicked() {
                 del = Some(i);
             }
         });

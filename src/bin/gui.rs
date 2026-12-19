@@ -104,6 +104,25 @@ struct Diag {
     max_avg_ms: f64,
     sum_avg_ms: f64,
     n_avg: u64,
+    /// Résultat des 20 dernières requêtes (true = réponse obtenue), la plus récente à la fin.
+    win: std::collections::VecDeque<bool>,
+}
+
+impl Diag {
+    const WIN: usize = 20;
+    fn push(&mut self, ok: bool) {
+        if self.win.len() >= Self::WIN {
+            self.win.pop_front();
+        }
+        self.win.push_back(ok);
+    }
+    fn fails(&self) -> usize {
+        self.win.iter().filter(|x| !**x).count()
+    }
+    /// Liaison instable : plus de 2 échecs sur les 20 dernières requêtes (se lève toute seule).
+    fn unstable(&self) -> bool {
+        self.fails() > 2
+    }
 }
 
 #[derive(Default)]
@@ -121,7 +140,56 @@ struct LiveData {
     connect_ms: Option<f64>,
 }
 
+/// Une étape du test de connexion de l'assistant d'ajout.
+#[derive(Clone)]
+struct WizTest {
+    /// Some(true) = réussi, Some(false) = échec, None = non testé.
+    ok: Option<bool>,
+    label: String,
+    detail: String,
+}
+
+/// Teste une liaison pas à pas : port/réseau ouvert, l'appareil répond, trame valide.
+fn wiz_test(conn: &Conn, ports: &[String], pname: &str) -> Vec<WizTest> {
+    let t = |ok: Option<bool>, label: &str, detail: String| WizTest { ok, label: label.to_string(), detail };
+    let serial = conn.link == Link::Serial;
+    let l1 = if serial { tr("Port ouvert", "Port open") } else { tr("Connexion réseau", "Network connection") };
+    let l2 = tr("L'appareil répond", "The device answers");
+    let l3 = if conn.link == Link::Tcp { tr("Réponse valide", "Valid answer") } else { tr("Trame valide (CRC)", "Valid frame (CRC)") };
+    let skipped = |from: usize, mut v: Vec<WizTest>| {
+        for (i, l) in [l2, l3].iter().enumerate() {
+            if i + 2 > from {
+                v.push(t(None, l, tr("non testé", "not tested").into()));
+            }
+        }
+        v
+    };
+    if serial && !ports.iter().any(|p| *p == conn.serial) {
+        return skipped(1, vec![t(Some(false), l1, format!("{} {}", if conn.serial.is_empty() { "—" } else { &conn.serial }, tr(": introuvable", ": not found")))]);
+    }
+    let t0 = Instant::now();
+    let mut c = match conn.connect() {
+        Ok(c) => c,
+        Err(e) => return skipped(1, vec![t(Some(false), l1, e)]),
+    };
+    let mut v = vec![t(Some(true), l1, if serial { pname.to_string() } else { format!("{} {}", tr("établie en", "established in"), fmt_ms(t0.elapsed().as_secs_f64() * 1000.0)) })];
+    let t1 = Instant::now();
+    match c.read_regs(regbee::protocol::FC_READ_HOLDING, c.address_base, 1) {
+        Ok(_) => {
+            v.push(t(Some(true), l2, format!("{} {}", tr("en", "in"), fmt_ms(t1.elapsed().as_secs_f64() * 1000.0))));
+            v.push(t(Some(true), l3, tr("lecture FC03 de 1 registre", "FC03 read of 1 register").into()));
+        }
+        Err(regbee::protocol::Error::Exception(code)) => {
+            v.push(t(Some(true), l2, format!("{} {}", tr("en", "in"), fmt_ms(t1.elapsed().as_secs_f64() * 1000.0))));
+            v.push(t(Some(true), l3, format!("{} 0x{code:02X} ({})", tr("exception Modbus", "Modbus exception"), tr("l'adresse de départ n'existe pas, mais l'appareil répond", "the start address does not exist, but the device answers"))));
+        }
+        Err(e) => return skipped(2, { v.push(t(Some(false), l2, e.to_string())); v }),
+    }
+    v
+}
+
 enum Msg {
+    WizTested(Vec<WizTest>),
     Found(Found),
     ScanDone(String),
     Ping(u64, Result<f64, String>),
@@ -343,11 +411,15 @@ struct App {
     net_port: u16,
     net_units: String,
     serial_ports: Vec<String>,
+    port_labels: std::collections::HashMap<String, String>,
     serial_sel: Vec<bool>,
     bauds: [bool; 4],
     parities: [bool; 3],
     serial_units: String,
     add_open: bool,
+    wiz_step: u8,
+    wiz_tests: Option<Vec<WizTest>>,
+    wiz_busy: bool,
     add_name: String,
     add_conn: Conn,
     explore: Option<u64>,
@@ -360,6 +432,8 @@ struct App {
     hex_dec: DecodeSettings,
     prefs: Prefs,
     side_open: bool,
+    panel_open: bool,
+    edit_conn: bool,
     keys_open: bool,
     help_open: bool,
     help: help::HelpState,
@@ -373,6 +447,7 @@ struct App {
     /// Appareils pour lesquels l'écriture est activée (le temps d'une session, coupée à la fermeture du projet).
     write_on: HashSet<u64>,
     write_dlg: Option<WriteDlg>,
+    raw_dlg: Option<(u64, usize)>,
     refresh_after_write: Option<u64>,
     /// Incrémenté pour remettre les largeurs de colonnes par défaut.
     width_gen: u32,
@@ -429,10 +504,14 @@ impl App {
             net_units: "1".into(),
             serial_sel: vec![true; ports.len()],
             serial_ports: ports,
+            port_labels: serial_port_labels(),
             bauds: [true, true, false, false],
             parities: [true, true, false],
             serial_units: "1-10".into(),
             add_open: false,
+            wiz_step: 1,
+            wiz_tests: None,
+            wiz_busy: false,
             add_name: String::new(),
             add_conn,
             explore: None,
@@ -445,6 +524,8 @@ impl App {
             hex_dec: DecodeSettings { fmt: DataFormat::F32, order: ByteOrder::Abcd, scale: 1.0, offset: 0.0, expected: "123.456".into(), tolerance: 0.001, skip: 0 },
             prefs,
             side_open: true,
+            panel_open: false,
+            edit_conn: false,
             keys_open: false,
             help_open: false,
             help: Default::default(),
@@ -455,6 +536,7 @@ impl App {
             cmp_open: false,
             write_on: HashSet::new(),
             write_dlg: None,
+            raw_dlg: None,
             refresh_after_write: None,
             width_gen: 0,
         }
@@ -602,6 +684,10 @@ impl App {
                         }
                     }
                 }
+                Msg::WizTested(v) => {
+                    self.wiz_busy = false;
+                    self.wiz_tests = Some(v);
+                }
                 Msg::ScanDone(s) => {
                     self.scan_busy = false;
                     self.status = format!("{s} {} {}, {} {}.", self.scan_found, tr("appareil(s) trouvé(s)", "device(s) found"), self.scan_new, tr("nouveau(x)", "new"));
@@ -639,15 +725,19 @@ impl App {
                                     d.requests += 1;
                                     if r.detail.contains("délai dépassé") || r.detail.contains("timeout") {
                                         d.timeouts += 1;
+                                        d.push(false);
                                     } else if r.detail.contains("exception") {
                                         d.exceptions += 1;
+                                        d.push(true);
                                     } else {
                                         d.other += 1;
+                                        d.push(false);
                                     }
                                     d.last_error = Some((r.detail.trim_start_matches("lecture impossible : ").trim_start_matches("read failed : ").to_string(), Instant::now()));
                                 } else if !r.raw.is_empty() {
                                     d.requests += 1;
                                     d.ok += 1;
+                                    d.push(true);
                                 }
                             }
                             let n = data.results.len();
@@ -989,7 +1079,7 @@ impl App {
             ui.label(RichText::new(info).color(grey()));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                do_freeze = ui.add_enabled(!self.pins.is_empty(), egui::Button::new(t("📌 Figer les valeurs", "📌 Freeze the values"))).clicked();
+                do_freeze = ui.add_enabled(!self.pins.is_empty(), egui::Button::new(t("Figer les valeurs", "Freeze the values"))).clicked();
                 do_read = ui.add_enabled(!self.pins.is_empty(), egui::Button::new(t("Lire maintenant les appareils concernés", "Read the devices involved now"))).clicked();
                 do_clear_snap = ui.add_enabled(self.snap.is_some(), egui::Button::new(t("✕ Effacer le point figé", "✕ Clear the frozen point"))).clicked();
                 do_clear_pins = ui.add_enabled(!self.pins.is_empty(), egui::Button::new(t("Vider la sélection", "Clear selection"))).clicked();
@@ -1048,6 +1138,134 @@ impl App {
             self.pins.clear();
         }
         self.cmp_open = open;
+    }
+
+    /// Tableau des lectures d'une ligne : registres bruts et toutes leurs interprétations.
+    fn raw_window(&mut self, ctx: &egui::Context) {
+        let Some((dev_id, row)) = self.raw_dlg else { return };
+        let Some(chk) = self.project.device(dev_id).and_then(|d| d.table.get(row)).cloned() else {
+            self.raw_dlg = None;
+            return;
+        };
+        let regs: Vec<u16> = self.rt.get(&dev_id).and_then(|r| r.results.get(row)).map(|r| r.raw.clone()).unwrap_or_default();
+        let pal = style::pal();
+        let mut open = true;
+        let mut apply: Option<(DataFormat, ByteOrder)> = None;
+        egui::Window::new(format!("{} « {} »", tr("Lectures de la ligne", "Readings of row"), chk.name)).open(&mut open).default_width(640.0).show(ctx, |ui| {
+            if regs.is_empty() {
+                ui.label(RichText::new(tr("Pas encore de lecture pour cette ligne : lance « Lire une fois » ou « Vue en direct ».", "No reading yet for this row: use “Read once” or “Live view”.")).color(grey()));
+                return;
+            }
+            ui.label(RichText::new(tr("Clique sur une valeur pour l'appliquer à la ligne (format et ordre des octets). La valeur actuellement utilisée est en bleu.", "Click a value to apply it to the row (format and byte order). The value currently in use is in blue.")).small().color(grey()));
+            ui.add_space(6.0);
+            // ---- registres bruts
+            ui.label(RichText::new(tr("Registres bruts", "Raw registers")).family(style::semibold()));
+            egui::Grid::new(("raw_regs", dev_id, row)).num_columns(4).spacing([18.0, 3.0]).show(ui, |ui| {
+                for h in [tr("Registre", "Register"), "Hex", tr("Décimal", "Decimal"), tr("Binaire", "Binary")] {
+                    ui.label(RichText::new(h).small().family(style::semibold()).color(grey()));
+                }
+                ui.end_row();
+                for (k, w) in regs.iter().enumerate() {
+                    ui.label(RichText::new(format!("{}", chk.address as usize + k)).monospace().color(grey()));
+                    ui.label(RichText::new(format!("{w:04X}")).monospace());
+                    ui.label(RichText::new(format!("{w}")).monospace());
+                    ui.label(RichText::new(format!("{:04b} {:04b} {:04b} {:04b}", w >> 12, (w >> 8) & 15, (w >> 4) & 15, w & 15)).monospace().color(grey()));
+                    ui.end_row();
+                }
+            });
+            let cell = |ui: &mut egui::Ui, fmt: DataFormat, ord: ByteOrder, regs: &[u16], apply: &mut Option<(DataFormat, ByteOrder)>| {
+                let txt = match decode(regs, fmt, ord) {
+                    Ok(v) => v.to_string(),
+                    Err(_) => "—".to_string(),
+                };
+                let used = fmt == chk.format && (ord == chk.order || fmt.regs().is_some_and(|n| n == 1) && false);
+                let mut b = egui::Button::new(RichText::new(txt).monospace().color(if used { pal.on_accent } else { pal.ink })).min_size(egui::vec2(110.0, 0.0));
+                if used {
+                    b = b.fill(pal.accent).stroke(egui::Stroke::new(1.0, pal.accent));
+                }
+                if ui.add(b).on_hover_text(tr("Utiliser ce format pour la ligne", "Use this format for the row")).clicked() {
+                    *apply = Some((fmt, ord));
+                }
+            };
+            // ---- 16 bits
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr("Lecture sur 16 bits (le registre n° 1)", "16-bit reading (register no. 1)")).family(style::semibold()));
+            egui::Grid::new(("raw16", dev_id, row)).num_columns(3).spacing([10.0, 4.0]).show(ui, |ui| {
+                ui.label(RichText::new(tr("Ordre", "Order")).small().family(style::semibold()).color(grey()));
+                ui.label(RichText::new("UInt16").small().family(style::semibold()).color(grey()));
+                ui.label(RichText::new("Int16").small().family(style::semibold()).color(grey()));
+                ui.end_row();
+                for (ord, name) in [(ByteOrder::Abcd, "AB · Big-endian"), (ByteOrder::Badc, "BA · Little-endian")] {
+                    ui.label(name);
+                    cell(ui, DataFormat::U16, ord, &regs, &mut apply);
+                    cell(ui, DataFormat::I16, ord, &regs, &mut apply);
+                    ui.end_row();
+                }
+            });
+            // ---- 32 bits
+            if regs.len() >= 2 {
+                ui.add_space(8.0);
+                ui.label(RichText::new(tr("Lecture sur 32 bits (registres 1 et 2)", "32-bit reading (registers 1 and 2)")).family(style::semibold()));
+                egui::Grid::new(("raw32", dev_id, row)).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
+                    ui.label(RichText::new(tr("Ordre", "Order")).small().family(style::semibold()).color(grey()));
+                    for h in ["Float32", "UInt32", "Int32"] {
+                        ui.label(RichText::new(h).small().family(style::semibold()).color(grey()));
+                    }
+                    ui.end_row();
+                    for ord in ByteOrder::ALL {
+                        ui.label(ord.label());
+                        cell(ui, DataFormat::F32, ord, &regs, &mut apply);
+                        cell(ui, DataFormat::U32, ord, &regs, &mut apply);
+                        cell(ui, DataFormat::I32, ord, &regs, &mut apply);
+                        ui.end_row();
+                    }
+                });
+            }
+            // ---- 64 bits
+            if regs.len() >= 4 {
+                ui.add_space(8.0);
+                ui.label(RichText::new(tr("Lecture sur 64 bits (registres 1 à 4)", "64-bit reading (registers 1 to 4)")).family(style::semibold()));
+                egui::Grid::new(("raw64", dev_id, row)).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
+                    ui.label(RichText::new(tr("Ordre", "Order")).small().family(style::semibold()).color(grey()));
+                    for h in ["Float64", "UInt64", "Int64"] {
+                        ui.label(RichText::new(h).small().family(style::semibold()).color(grey()));
+                    }
+                    ui.end_row();
+                    for ord in ByteOrder::ALL {
+                        ui.label(ord.label());
+                        cell(ui, DataFormat::F64, ord, &regs, &mut apply);
+                        cell(ui, DataFormat::U64, ord, &regs, &mut apply);
+                        cell(ui, DataFormat::I64, ord, &regs, &mut apply);
+                        ui.end_row();
+                    }
+                });
+            } else if regs.len() < 2 {
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr("Un seul registre lu : lis 2 ou 4 registres pour voir les lectures sur 32 et 64 bits.", "Only one register read: read 2 or 4 registers to see the 32- and 64-bit readings.")).small().color(grey()));
+            }
+            // ---- ASCII
+            ui.add_space(8.0);
+            let ascii: String = regs.iter().flat_map(|w| w.to_be_bytes()).map(|b| if (0x20..0x7F).contains(&b) { b as char } else { '·' }).collect();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("ASCII").family(style::semibold()));
+                ui.label(RichText::new(ascii).monospace());
+            });
+        });
+        if let Some((f, o)) = apply {
+            if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
+                c.format = f;
+                c.order = o;
+                if f.regs().is_some() {
+                    c.count = None;
+                }
+            }
+            self.mark_dirty();
+            self.sync_live();
+            self.status = format!("{} « {} » : {}, {}", tr("Ligne", "Row"), chk.name, f.label(), o.label());
+        }
+        if !open {
+            self.raw_dlg = None;
+        }
     }
 
     fn write_window(&mut self, ctx: &egui::Context) {
@@ -1416,7 +1634,7 @@ impl App {
                     self.journal_open = !self.journal_open;
                     ui.close();
                 }
-                if item(ui, t("📌 Comparer avant / après…", "📌 Compare before / after…"), None, true) {
+                if item(ui, t("Comparer avant / après…", "Compare before / after…"), None, true) {
                     self.cmp_open = true;
                 }
                 if item(ui, t("Vider la sélection de comparaison", "Clear comparison selection"), None, !self.pins.is_empty() || self.snap.is_some()) {
@@ -1424,10 +1642,10 @@ impl App {
                     self.snap = None;
                 }
                 ui.separator();
-                if item(ui, t(tr("🔢 Décodeur de trame hexa", "🔢 Hex frame decoder"), "🔢 Hex frame decoder"), None, true) {
+                if item(ui, t(tr("Décodeur de trame hexa", "Hex frame decoder"), "Hex frame decoder"), None, true) {
                     self.hex_open = true;
                 }
-                if item(ui, t("📋 Gérer les modèles de table", "📋 Manage table templates"), None, true) {
+                if item(ui, t("Gérer les modèles de table", "Manage table templates"), None, true) {
                     self.templates_open = true;
                 }
             });
@@ -1480,6 +1698,7 @@ impl App {
         self.report_window(ctx);
         self.compare_window(ctx);
         self.write_window(ctx);
+        self.raw_window(ctx);
         if self.about_open {
             let mut open = true;
             egui::Window::new(t("À propos de Regbee", "About Regbee")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
@@ -1498,14 +1717,14 @@ impl App {
     fn list_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading(tr("Appareils", "Devices"));
         ui.horizontal(|ui| {
-            if ui.button(tr("➕ Ajouter", "➕ Add")).clicked() {
+            if ui.button(tr("+ Ajouter", "+ Add")).clicked() {
                 self.add_open = true;
             }
-            if ui.button(tr("🔍 Scanner", "🔍 Scan")).clicked() {
+            if ui.button(tr("Scanner", "Scan")).clicked() {
                 self.scan_open = true;
             }
         });
-        if ui.add_enabled(!self.project.devices.is_empty(), egui::Button::new(tr("🔄 Vérifier tous", "🔄 Check all"))).on_hover_text(tr("Teste si chaque appareil répond", "Tests whether each device answers")).clicked() {
+        if ui.add_enabled(!self.project.devices.is_empty(), egui::Button::new(tr("Vérifier tous", "Check all"))).on_hover_text(tr("Teste si chaque appareil répond", "Tests whether each device answers")).clicked() {
             self.ping_all(ctx);
         }
         ui.separator();
@@ -1513,28 +1732,49 @@ impl App {
             ui.label(RichText::new(tr("Aucun appareil.\nAjoute-en un à la main ou lance un scan.", "No device.\nAdd one by hand or run a scan.")).color(grey()));
         }
         let mut pick = None;
+        let mut del_dev = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
+            let pal = style::pal();
             for d in &self.project.devices {
                 let st = self.status_of(d.id);
                 let sel = self.selected == Some(d.id);
-                let r = ui
-                    .horizontal(|ui| {
-                        ui.label(RichText::new("●").color(st.color()).size(18.0));
-                        ui.vertical(|ui| {
-                            let r = ui.selectable_label(sel, RichText::new(&d.name).strong());
-                            ui.label(RichText::new(format!("{} · {} {}", st.label(), d.table.len(), tr("ligne(s)", "row(s)"))).small().color(st.color()));
-                            ui.label(RichText::new(d.conn.label()).small().color(grey()));
-                            r
-                        })
-                        .inner
-                    })
-                    .inner;
-                if r.clicked() {
-                    pick = Some(d.id);
+                let card_id = ui.scope_id().with(("card", d.id));
+                let fill = if sel { pal.sel } else { pal.surface };
+                let stroke = if sel { egui::Stroke::new(1.5, pal.accent) } else { egui::Stroke::new(1.0, pal.line) };
+                let mut x_resp = None;
+                let inner = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("●").color(st.color()).size(13.0));
+                        ui.label(RichText::new(&d.name).family(style::semibold()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            x_resp = Some(ui.add(egui::Button::new(RichText::new("×").color(grey())).small().frame(false)).on_hover_text(tr("Supprimer l'appareil", "Delete the device")));
+                        });
+                    });
+                    ui.label(RichText::new(format!("{} · {} {}", st.label(), d.table.len(), tr("ligne(s)", "row(s)"))).small().color(st.color()));
+                    ui.label(RichText::new(d.conn.label()).small().color(grey()));
+                });
+                let on_x = x_resp.as_ref().is_some_and(|r| r.hovered() || r.clicked());
+                if x_resp.as_ref().is_some_and(|r| r.clicked()) {
+                    del_dev = Some(d.id);
                 }
-                ui.separator();
+                let over = ui.rect_contains_pointer(inner.response.rect) && !on_x;
+                if over {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if !sel {
+                        ui.painter().rect_stroke(inner.response.rect, 8.0, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+                    }
+                    if ui.input(|i| i.pointer.primary_clicked()) {
+                        pick = Some(d.id);
+                    }
+                }
+                let _ = card_id;
+                ui.add_space(6.0);
             }
         });
+        if let Some(id) = del_dev {
+            self.confirm = Some(Confirm::DeleteDevice(id));
+        }
         if let Some(id) = pick {
             self.selected = Some(id);
         }
@@ -1545,7 +1785,7 @@ impl App {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
                 ui.heading(tr("Aucun appareil sélectionné", "No device selected"));
-                ui.label(tr("Ajoute un appareil (➕) ou lance un scan (🔍), puis clique dessus dans la liste.", "Add a device (➕) or run a scan (🔍), then click it in the list."));
+                ui.label(tr("Ajoute un appareil (« Ajouter ») ou lance un scan (« Scanner »), puis clique dessus dans la liste.", "Add a device (“Add”) or run a scan (“Scan”), then click it in the list."));
             });
             return;
         };
@@ -1579,7 +1819,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("●").color(st.color()).size(22.0));
             ui.add(egui::TextEdit::singleline(&mut dev.name).font(egui::TextStyle::Heading).desired_width(320.0));
-            ui.label(RichText::new(st.label()).color(st.color()).strong());
+            egui::Frame::new().stroke(egui::Stroke::new(1.0, st.color())).corner_radius(99).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
+                ui.label(RichText::new(st.label()).family(style::semibold()).size(12.0).color(st.color()));
+            });
             if let Some(e) = self.rt.get(&id).and_then(|r| r.error.clone()) {
                 ui.label(RichText::new(format!("— {e}")).color(red()));
             }
@@ -1588,12 +1830,55 @@ impl App {
             ui.label(RichText::new(format!("{} : {idn}", tr("Identification", "Identification"))).color(grey()));
         }
         let mut reset_diag = false;
-        egui::CollapsingHeader::new(RichText::new(tr("⚙ Configuration & état", "⚙ Configuration & status")).strong()).default_open(true).show(ui, |ui| {
-            reset_diag = self.config_panel(ui, &mut dev.conn, id);
-        });
+        {
+            let pal = style::pal();
+            let checks = dev.conn.check(&self.serial_ports);
+            let (bad, warn) = (checks.iter().filter(|c| c.level == Level::Bad).count(), checks.iter().filter(|c| c.level == Level::Warn).count());
+            let (summary, sum_col) = if bad > 0 {
+                (format!("✘ {bad} {}", tr("à corriger", "to fix")), red())
+            } else if warn > 0 {
+                (format!("! {warn} {}", tr("à vérifier", "to check")), orange())
+            } else {
+                (tr("✔ cohérents", "✔ consistent").to_string(), green())
+            };
+            let open = self.panel_open;
+            let mut toggle = false;
+            let mut edit_after = self.edit_conn;
+            egui::Frame::new().fill(pal.surface).stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let head = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 9)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if open { "▾" } else { "▸" }).color(pal.accent));
+                        ui.label(RichText::new(tr("Réglages et état de la liaison", "Link settings and status")).family(style::semibold()));
+                        ui.label(RichText::new(summary).small().color(sum_col));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(if open { tr("Masquer", "Hide") } else { tr("Afficher", "Show") }).small().family(style::semibold()).color(pal.accent));
+                        });
+                    });
+                });
+                let r = ui.interact(head.response.rect, ui.scope_id().with("panel_head"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.clicked() {
+                    toggle = true;
+                }
+                if open {
+                    ui.painter().hline(head.response.rect.x_range(), head.response.rect.max.y, egui::Stroke::new(1.0, pal.line));
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let mut edit = self.edit_conn;
+                        reset_diag = self.config_panel(ui, &mut dev.conn, id, &mut edit);
+                        edit_after = edit;
+                    });
+                }
+            });
+            self.edit_conn = edit_after;
+            if toggle {
+                self.panel_open = !self.panel_open;
+            }
+        }
         ui.horizontal(|ui| {
             if live_here {
-                if ui.button(tr("⏹ Arrêter la vue en direct", "⏹ Stop the live view")).clicked() {
+                if ui.button(tr("■ Arrêter la vue en direct", "■ Stop the live view")).clicked() {
                     self.stop_live();
                 }
                 ui.label(RichText::new(tr("● EN DIRECT", "● LIVE")).color(green()).strong());
@@ -1610,12 +1895,12 @@ impl App {
                 }
             }
             ui.separator();
-            let cmp_label = format!("{} ({})", self.t("📌 Comparer", "📌 Compare"), self.pins.len());
+            let cmp_label = format!("{} ({})", self.t("Comparer", "Compare"), self.pins.len());
             if ui.button(cmp_label).on_hover_text(self.t("Comparer des lignes avant / après, sur un ou plusieurs appareils", "Compare chosen rows, before / after, on one or several devices")).clicked() {
                 self.cmp_open = true;
             }
             let w_on = self.write_on.contains(&id);
-            let wlabel = if w_on { RichText::new(self.t("🔓 Écriture ACTIVE", "🔓 Write ACTIVE")).color(Color32::WHITE).strong() } else { RichText::new(self.t("🔒 Écriture", "🔒 Write")) };
+            let wlabel = if w_on { RichText::new(self.t("Écriture ACTIVE", "Write ACTIVE")).color(Color32::WHITE).strong() } else { RichText::new(self.t("Écriture", "Write")) };
             let mut wbtn = egui::Button::new(wlabel);
             if w_on {
                 wbtn = wbtn.fill(Color32::from_rgb(190, 40, 40));
@@ -1628,10 +1913,10 @@ impl App {
                     self.write_dlg = Some(WriteDlg { dev: id, check: None, text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
                 }
             }
-            ui.menu_button(self.t("🎨 Groupes", "🎨 Groups"), |ui| {
+            ui.menu_button(self.t("Groupes", "Groups"), |ui| {
                 table::groups_editor(ui, &mut dev, self.prefs.lang);
             });
-            ui.menu_button(tr("➕ Ajouter des lignes", "➕ Add rows"), |ui| {
+            ui.menu_button(tr("+ Ajouter des lignes", "+ Add rows"), |ui| {
                 if ui.button(tr("Une ligne manuelle", "One manual row")).clicked() {
                     let n = dev.table.len() + 1;
                     dev.table.push(new_check(n));
@@ -1665,9 +1950,6 @@ impl App {
                     ui.close();
                 }
             });
-            if ui.button(tr("🗑 Supprimer l'appareil", "🗑 Delete the device")).clicked() {
-                self.confirm = Some(Confirm::DeleteDevice(id));
-            }
         });
 
         // Bilan
@@ -1733,10 +2015,13 @@ impl App {
         let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id) };
         if dev.table.is_empty() {
             ui.add_space(20.0);
-            ui.label(RichText::new(self.t("Table vide. Utilise « ➕ Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “➕ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
+            ui.label(RichText::new(self.t("Table vide. Utilise « + Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “+ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
         }
         let tout = table::table_ui(ui, &mut dev, &opts);
         let remove = tout.remove;
+        if let Some(i) = tout.open_raw {
+            self.raw_dlg = Some((id, i));
+        }
         if let Some(i) = tout.write_row {
             if let Some(c) = dev.table.get(i) {
                 self.write_dlg = Some(WriteDlg { dev: id, check: Some(c.clone()), text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
@@ -1794,19 +2079,51 @@ impl App {
         }
     }
 
+    /// Résumé de la connexion de l'appareil sélectionné, pour la barre d'état.
+    fn link_summary(&self) -> (String, Color32) {
+        let Some(id) = self.selected else { return (tr("Aucun appareil sélectionné", "No device selected").to_string(), grey()) };
+        let Some(d) = self.project.device(id) else { return (tr("Aucun appareil sélectionné", "No device selected").to_string(), grey()) };
+        let st = self.status_of(id);
+        match d.conn.link {
+            Link::Serial => {
+                if !self.serial_ports.iter().any(|p| *p == d.conn.serial) && st == Status::Offline {
+                    (format!("{} {} {}", tr("Port", "Port"), d.conn.serial, tr("introuvable : adaptateur non branché ?", "not found: adapter unplugged?")), red())
+                } else if st == Status::Offline {
+                    (tr("Port série ouvert, mais l'appareil ne répond pas", "Serial port open, but the device does not answer").to_string(), orange())
+                } else if st == Status::Online {
+                    (format!("{} {} · {} 8{}1", tr("Port série ouvert :", "Serial port open:"), self.port_labels.get(&d.conn.serial).cloned().unwrap_or_else(|| d.conn.serial.clone()), d.conn.baud, d.conn.parity.label()), green())
+                } else {
+                    (format!("{} {} · {}", tr("Port série", "Serial port"), d.conn.serial, tr("pas encore vérifié", "not checked yet")), grey())
+                }
+            }
+            _ => {
+                let addr = format!("{}:{}", d.conn.host, d.conn.port);
+                match st {
+                    Status::Offline => (format!("{} {addr} {}", tr("Connexion à", "Connection to"), tr("refusée ou sans réponse", "refused or unanswered")), red()),
+                    Status::Online => (format!("{} {addr}", tr("Connecté à", "Connected to")), green()),
+                    _ => (format!("{} {addr}", tr("Pas encore connecté à", "Not connected yet to")), grey()),
+                }
+            }
+        }
+    }
+
     /// Panneau « Configuration & état » : réglages utilisés (avec vérification) et diagnostic de la liaison.
     /// Renvoie `true` si l'utilisateur demande la remise à zéro des compteurs.
-    fn config_panel(&self, ui: &mut egui::Ui, conn: &mut Conn, id: u64) -> bool {
+    fn config_panel(&self, ui: &mut egui::Ui, conn: &mut Conn, id: u64, edit: &mut bool) -> bool {
         let mut reset = false;
         let checks = conn.check(&self.serial_ports);
         let (bad, warn) = (checks.iter().filter(|c| c.level == Level::Bad).count(), checks.iter().filter(|c| c.level == Level::Warn).count());
         let rt = self.rt.get(&id);
         let st = self.status_of(id);
+        let gap = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 28.0;
         ui.columns(2, |cols| {
+            cols[0].spacing_mut().item_spacing.x = gap;
+            cols[1].spacing_mut().item_spacing.x = gap;
             // ---- Réglages utilisés
             let ui = &mut cols[0];
             ui.horizontal(|ui| {
-                ui.strong(tr("Réglages de communication utilisés", "Communication settings in use"));
+                ui.label(RichText::new(tr("Réglages de communication utilisés", "Communication settings in use")).family(style::semibold()));
                 if bad > 0 {
                     ui.label(RichText::new(format!("✘ {bad} {}", tr("à corriger", "to fix"))).color(red()).strong());
                 } else if warn > 0 {
@@ -1814,44 +2131,71 @@ impl App {
                 } else {
                     ui.label(RichText::new(tr("✔ cohérents", "✔ consistent")).color(green()).strong());
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pal = style::pal();
+                    let label = RichText::new(if *edit { tr("Terminer", "Done") } else { tr("Modifier", "Edit") }).size(12.0).family(style::semibold());
+                    let b = if *edit { egui::Button::new(label.color(pal.on_accent)).fill(pal.accent).stroke(egui::Stroke::new(1.0, pal.accent)) } else { egui::Button::new(label.color(pal.accent)).stroke(egui::Stroke::new(1.0, pal.accent)) };
+                    if ui.add(b.small()).clicked() {
+                        *edit = !*edit;
+                    }
+                });
             });
+            if *edit {
+                conn_form(ui, conn, &self.serial_ports, &self.port_labels, id);
+            }
+            if !*edit {
             egui::Grid::new(("cfg", id)).num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
                 for c in &checks {
                     let (icon, color) = match c.level {
                         Level::Ok => ("✔", green()),
-                        Level::Info => ("ℹ", style::pal().info),
-                        Level::Warn => ("⚠", orange()),
+                        Level::Info => ("i", style::pal().info),
+                        Level::Warn => ("!", orange()),
                         Level::Bad => ("✘", red()),
                     };
-                    ui.label(RichText::new(icon).color(color).strong());
-                    ui.label(&c.label);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&c.value).strong());
-                        if !c.note.is_empty() {
-                            ui.label(RichText::new(&c.note).small().color(if c.level == Level::Ok { grey() } else { color }));
+                    let port_name = if conn.link == Link::Serial && c.label == tr("Port série", "Serial port") { self.port_labels.get(&c.value).cloned() } else { None };
+                    let (value, note) = match &port_name {
+                        Some(n) => (n.clone(), format!("{} · {}", c.value, c.note)),
+                        None => (c.value.clone(), c.note.clone()),
+                    };
+                    ui.vertical(|ui| {
+                        style::status_icon(ui, icon, color);
+                    });
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&c.label).color(grey())).wrap_mode(egui::TextWrapMode::Extend));
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(value).family(style::semibold()));
+                        if !note.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(note).small().color(if matches!(c.level, Level::Ok | Level::Info) { grey() } else { color })).wrap());
                         }
                     });
                     ui.end_row();
                 }
             });
-            ui.collapsing(tr("✏ Modifier les réglages", "✏ Edit the settings"), |ui| conn_editor(ui, conn, &self.serial_ports));
+            }
 
             // ---- Diagnostic de la liaison
             let ui = &mut cols[1];
             ui.horizontal(|ui| {
-                ui.strong(tr("État de la liaison", "Link status"));
+                ui.label(RichText::new(tr("État de la liaison", "Link status")).family(style::semibold()));
                 if ui.small_button(tr("Remettre à zéro", "Reset")).on_hover_text(tr("Remet les compteurs à zéro", "Resets the counters")).clicked() {
                     reset = true;
                 }
             });
             let d = rt.map(|r| &r.diag);
             let row = |ui: &mut egui::Ui, k: &str, v: RichText| {
-                ui.label(k);
-                ui.label(v);
+                ui.label(RichText::new(k).color(grey()));
+                ui.label(v.family(style::semibold()));
                 ui.end_row();
             };
             egui::Grid::new(("diag", id)).num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
-                row(ui, tr("État", "Status"), RichText::new(format!("● {}", st.label())).color(st.color()).strong());
+                let unstable = d.is_some_and(|d| d.unstable());
+                if unstable && st == Status::Online {
+                    row(ui, tr("État", "Status"), RichText::new(tr("● instable (réponses perdues)", "● unstable (lost answers)")).color(orange()));
+                } else {
+                    row(ui, tr("État", "Status"), RichText::new(format!("● {}", st.label())).color(st.color()));
+                }
                 let Some(d) = d else {
                     row(ui, tr("Mesures", "Measurements"), RichText::new(tr("lance « Vue en direct », « Lire une fois » ou « Vérifier tous »", "start “Live view”, “Read once” or “Check all”")).color(grey()));
                     return;
@@ -1866,17 +2210,40 @@ impl App {
                     row(ui, tr("Temps de réponse", "Response time"), RichText::new(format!("{}/{} ({} {}, max {})", fmt_ms(d.last_avg_ms), tr("requête", "request"), tr("moy.", "avg"), fmt_ms(avg), fmt_ms(d.max_avg_ms))).strong());
                     row(ui, tr("Dernier tour", "Last cycle"), RichText::new(format!("{} {} {} {}", d.last_rows, tr("ligne(s) en", "row(s) in"), fmt_ms(d.last_cycle_ms), "")));
                 }
+                if !d.win.is_empty() {
+                    let fails = d.fails();
+                    let n = d.win.len();
+                    let pct = 100.0 * (n - fails) as f64 / n as f64;
+                    let col = if d.unstable() { red() } else if fails > 0 { grey() } else { green() };
+                    ui.label(RichText::new(tr("Qualité récente", "Recent quality")).color(grey()));
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let tail = if !d.unstable() && fails > 0 { format!(" · {}", tr("rétabli", "restored")) } else { String::new() };
+                            ui.label(RichText::new(format!("{} {} {n} ({pct:.0} %){tail}", n - fails, tr("sur", "out of"))).family(style::semibold()).color(col));
+                        });
+                        // 20 cases : la plus récente à droite.
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(Diag::WIN as f32 * 9.0, 12.0), egui::Sense::hover());
+                        let pad = Diag::WIN - n;
+                        for i in 0..Diag::WIN {
+                            let r = egui::Rect::from_min_size(rect.min + egui::vec2(i as f32 * 9.0, 0.0), egui::vec2(7.0, 12.0));
+                            let c = if i < pad { style::pal().line } else if d.win[i - pad] { style::ok() } else { style::bad() };
+                            ui.painter().rect_filled(r, 2.0, c);
+                        }
+                        resp.on_hover_text(tr("20 dernières requêtes (la plus récente à droite). Alerte si plus de 2 échecs ; elle se lève toute seule quand la fenêtre redevient propre.", "Last 20 requests (most recent on the right). Alert if more than 2 failures; it clears by itself when the window is clean again."));
+                    });
+                    ui.end_row();
+                }
                 if d.requests > 0 {
                     // Une exception Modbus prouve que l'appareil répond : ce n'est pas une panne de liaison.
                     let answered = d.ok + d.exceptions;
                     let rate = 100.0 * answered as f64 / d.requests as f64;
                     let color = if rate >= 99.0 { green() } else if rate >= 90.0 { orange() } else { red() };
-                    row(ui, tr("Réponses de l'appareil", "Device answers"), RichText::new(format!("{answered} {} {} {} ({rate:.1} %)", tr("sur", "of"), d.requests, tr("requêtes", "requests"))).color(color).strong());
+                    row(ui, tr("Depuis le début", "Since the start"), RichText::new(format!("{answered} {} {} {} ({rate:.1} %)", tr("sur", "of"), d.requests, tr("requêtes", "requests"))).color(color).strong());
                     if d.timeouts + d.other > 0 {
                         row(ui, tr("Erreurs de liaison", "Link errors"), RichText::new(format!("{} {} · {} {}", d.timeouts, tr("délai(s) dépassé(s)", "timeout(s)"), d.other, tr("autre(s) (trame, CRC…)", "other (frame, CRC…)"))).color(red()));
                     }
                     if d.exceptions > 0 {
-                        row(ui, tr("Adresses refusées", "Rejected addresses"), RichText::new(format!("{} {}", d.exceptions, tr("exception(s) Modbus : une ligne de la table est invalide pour cet appareil", "Modbus exception(s): a table row is invalid for this device"))).color(orange()));
+                        row(ui, tr("Adresses refusées", "Rejected addresses"), RichText::new(format!("{} {}", d.exceptions, tr("exception(s) Modbus (ligne invalide ?)", "Modbus exception(s) (invalid row?)"))).color(orange()));
                     }
                 }
                 if d.connects > 1 {
@@ -1892,40 +2259,244 @@ impl App {
                     row(ui, tr("Dernière lecture", "Last read"), RichText::new(ago(t.elapsed().as_secs())).color(grey()));
                 }
             });
+            // Barre verticale entre les deux colonnes.
+            let x = cols[1].max_rect().min.x - 14.0;
+            let top = cols[0].max_rect().min.y;
+            let bottom = cols[0].min_rect().max.y.max(cols[1].min_rect().max.y);
+            cols[0].painter().vline(x, top..=bottom, egui::Stroke::new(1.0, style::pal().line));
         });
+        ui.spacing_mut().item_spacing.x = gap;
         ui.add_space(2.0);
         reset
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context) {
-        // ---- Ajout manuel
-        if self.add_open {
-            let mut open = true;
-            let mut done = false;
-            egui::Window::new(tr("➕ Ajouter un appareil", "➕ Add a device")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Nom :", "Name:"));
-                    ui.add(egui::TextEdit::singleline(&mut self.add_name).hint_text(tr("ex : Compteur atelier", "e.g. Workshop meter")).desired_width(260.0));
-                });
-                conn_editor(ui, &mut self.add_conn, &self.serial_ports);
-                ui.add_space(6.0);
-                if ui.button(tr("Ajouter à la liste", "Add to the list")).clicked() {
-                    let name = if self.add_name.trim().is_empty() { format!("{} {}", tr("Appareil", "Device"), self.project.devices.len() + 1) } else { self.add_name.trim().to_string() };
-                    let id = self.project.add_device(name, self.add_conn.clone(), None, false);
-                    self.selected = Some(id);
-                    self.add_name.clear();
-                    self.mark_dirty();
-                    self.status = tr("Appareil ajouté. Clique sur « Vue en direct » ou ajoute des lignes à sa table.", "Device added. Click “Live view” or add rows to its table.").into();
-                    done = true;
+    /// Assistant « Ajouter un appareil » : 1 · Liaison, 2 · Réglages, 3 · Test.
+    fn wizard(&mut self, ctx: &egui::Context) {
+        let pal = style::pal();
+        let mut open = true;
+        let mut step = self.wiz_step;
+        let mut conn = self.add_conn.clone();
+        let mut name = self.add_name.clone();
+        let mut cancel = false;
+        let mut run_test = false;
+        let mut add_now = false;
+        let mut refresh = false;
+        let ports = self.serial_ports.clone();
+        let labels = self.port_labels.clone();
+        let tests = self.wiz_tests.clone();
+        let busy = self.wiz_busy;
+        let titles = [tr("1 · Liaison", "1 · Link"), tr("2 · Réglages", "2 · Settings"), tr("3 · Test", "3 · Test")];
+        egui::Window::new(tr("Ajouter un appareil", "Add a device")).open(&mut open).collapsible(false).resizable(false).default_width(560.0).show(ctx, |ui| {
+            ui.set_width(540.0);
+            // ---- barre des étapes
+            ui.columns(3, |cols| {
+                for (i, c) in cols.iter_mut().enumerate() {
+                    let (rect, _) = c.allocate_exact_size(egui::vec2(c.available_width(), 4.0), egui::Sense::hover());
+                    c.painter().rect_filled(rect, 2.0, if i + 1 <= step as usize { pal.accent } else { pal.line });
+                    let col = if i + 1 == step as usize { pal.ink } else { pal.mute };
+                    c.label(RichText::new(titles[i]).small().family(style::semibold()).color(col));
                 }
             });
-            self.add_open = open && !done;
+            ui.add_space(10.0);
+            match step {
+                1 => {
+                    ui.label(RichText::new(tr("Comment l'appareil est-il relié à cet ordinateur ?", "How is the device connected to this computer?")).family(style::semibold()).size(14.0));
+                    ui.add_space(4.0);
+                    let defs = [
+                        (Link::Tcp, "Ethernet (Modbus TCP)", tr("L'appareil a une adresse IP sur le réseau. Cas le plus courant.", "The device has an IP address on the network. Most common case.")),
+                        (Link::RtuTcp, tr("Passerelle série vers Ethernet (RTU sur TCP)", "Serial-to-Ethernet gateway (RTU over TCP)"), tr("Un boîtier (Moxa NPort, ioLogik…) relie un bus RS-485 au réseau.", "A box (Moxa NPort, ioLogik…) links an RS-485 bus to the network.")),
+                        (Link::Serial, tr("Série RS-485 ou USB (Modbus RTU)", "Serial RS-485 or USB (Modbus RTU)"), tr("Adaptateur USB vers RS-485 branché sur cet ordinateur.", "USB-to-RS-485 adapter plugged into this computer.")),
+                    ];
+                    for (i, (l, title, text)) in defs.iter().enumerate() {
+                        let sel = conn.link == *l;
+                        let r = egui::Frame::new()
+                            .fill(if sel { pal.sel } else { pal.surface })
+                            .stroke(egui::Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { pal.accent } else { pal.line }))
+                            .corner_radius(12)
+                            .inner_margin(egui::Margin::symmetric(14, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(*title).family(style::semibold()).size(14.0));
+                                ui.label(RichText::new(*text).small().color(pal.mute));
+                            })
+                            .response;
+                        let resp = ui.interact(r.rect, ui.scope_id().with(("wiz_link", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            conn.link = *l;
+                            if *l == Link::Serial && conn.serial.is_empty() {
+                                conn.serial = ports.first().cloned().unwrap_or_default();
+                            }
+                        }
+                        ui.add_space(2.0);
+                    }
+                }
+                2 => {
+                    let t = match conn.link {
+                        Link::Tcp => tr("Réglages de la liaison Ethernet", "Ethernet link settings"),
+                        Link::RtuTcp => tr("Réglages de la passerelle", "Gateway settings"),
+                        Link::Serial => tr("Réglages de la liaison série", "Serial link settings"),
+                    };
+                    ui.label(RichText::new(t).family(style::semibold()).size(14.0));
+                    ui.add_space(4.0);
+                    egui::Frame::new().fill(pal.surface).stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(12).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        conn_form(ui, &mut conn, &ports, &labels, 0);
+                        if conn.link == Link::Serial {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui.button(tr("↻ Actualiser les ports", "↻ Refresh ports")).clicked() {
+                                    refresh = true;
+                                }
+                                ui.label(RichText::new(tr("Le nom vient du fabricant de l'adaptateur (USB).", "The name comes from the adapter's manufacturer (USB).")).small().color(pal.mute));
+                            });
+                        }
+                    });
+                    ui.add_space(6.0);
+                    egui::Frame::new().fill(pal.sel).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(tr("Si les valeurs lues sont décalées d'un cran, change « Adresses » plus tard dans « Réglages et état de la liaison ».", "If the values read are off by one, change “Addresses” later in “Link settings and status”.")).small());
+                    });
+                }
+                _ => {
+                    ui.label(RichText::new(tr("Test de connexion", "Connection test")).family(style::semibold()).size(14.0));
+                    ui.add_space(4.0);
+                    egui::Frame::new().fill(pal.surface).stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(12).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        match &tests {
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(RichText::new(tr("Test en cours…", "Testing…")).color(pal.mute));
+                                });
+                            }
+                            Some(v) => {
+                                egui::Grid::new("wiz_tests").num_columns(3).spacing([10.0, 8.0]).show(ui, |ui| {
+                                    for tst in v {
+                                        match tst.ok {
+                                            Some(true) => { style::status_icon(ui, "✔", green()); }
+                                            Some(false) => { style::status_icon(ui, "✘", red()); }
+                                            None => { ui.label(RichText::new("·").color(grey())); }
+                                        }
+                                        ui.label(RichText::new(&tst.label).family(style::semibold()));
+                                        let col = if tst.ok == Some(false) { red() } else { grey() };
+                                        ui.label(RichText::new(&tst.detail).small().color(col));
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                        }
+                    });
+                    if let Some(v) = &tests {
+                        ui.add_space(6.0);
+                        let all_ok = v.iter().all(|t| t.ok == Some(true));
+                        let (txt, col) = if all_ok { (tr("L'appareil est joignable avec ces réglages.", "The device is reachable with these settings."), green()) } else { (tr("Le test a échoué : reviens corriger les réglages, ou ajoute quand même l'appareil (hors ligne).", "The test failed: go back to fix the settings, or add the device anyway (offline)."), red()) };
+                        ui.label(RichText::new(txt).family(style::semibold()).color(col));
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr("Nom dans la liste :", "Name in the list:")).color(pal.mute));
+                        ui.add(egui::TextEdit::singleline(&mut name).hint_text(tr("ex : Compteur atelier", "e.g. Workshop meter")).desired_width(280.0));
+                    });
+                    ui.add_space(6.0);
+                    egui::Frame::new().fill(pal.sel).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(tr("L'appareil sera ajouté avec une table vide. Tu pourras ensuite la remplir (saisie, CSV, lecture de l'appareil ou modèle).", "The device will be added with an empty table. You can then fill it (typing, CSV, reading the device or a template).")).small());
+                    });
+                }
+            }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button(tr("Annuler", "Cancel")).clicked() {
+                    cancel = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = |t: &str| egui::Button::new(RichText::new(t).color(pal.on_accent).family(style::semibold())).fill(pal.accent);
+                    match step {
+                        1 => {
+                            if ui.add(primary(tr("Suivant", "Next"))).clicked() {
+                                step = 2;
+                            }
+                        }
+                        2 => {
+                            if ui.add(primary(tr("Tester la connexion", "Test the connection"))).clicked() {
+                                step = 3;
+                                run_test = true;
+                            }
+                        }
+                        _ => {
+                            let ok = tests.as_ref().is_some_and(|v| v.iter().all(|t| t.ok == Some(true)));
+                            let label = if ok || busy || tests.is_none() { tr("Ajouter à la liste", "Add to the list") } else { tr("Ajouter quand même", "Add anyway") };
+                            if ui.add_enabled(!busy && tests.is_some(), primary(label)).clicked() {
+                                add_now = true;
+                            }
+                            if ui.add_enabled(!busy, egui::Button::new(tr("Relancer le test", "Retest"))).clicked() {
+                                run_test = true;
+                            }
+                        }
+                    }
+                    if step > 1 && ui.button(tr("Retour", "Back")).clicked() {
+                        step -= 1;
+                        run_test = false;
+                    }
+                });
+            });
+        });
+        if cancel {
+            open = false;
+        }
+        if refresh {
+            self.serial_ports = list_serial_ports();
+            self.port_labels = serial_port_labels();
+            if conn.serial.is_empty() || !self.serial_ports.contains(&conn.serial) {
+                if let Some(p) = self.serial_ports.first() {
+                    conn.serial = p.clone();
+                }
+            }
+        }
+        if run_test {
+            self.wiz_busy = true;
+            self.wiz_tests = None;
+            let (tx, ctx2, c2, ports2) = (self.tx.clone(), ctx.clone(), conn.clone(), self.serial_ports.clone());
+            let pn = self.port_labels.get(&conn.serial).cloned().unwrap_or_else(|| conn.serial.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::WizTested(wiz_test(&c2, &ports2, &pn)));
+                ctx2.request_repaint();
+            });
+        }
+        self.add_conn = conn;
+        self.add_name = name;
+        self.wiz_step = step;
+        if add_now {
+            let all_ok = self.wiz_tests.as_ref().is_some_and(|v| v.iter().all(|t| t.ok == Some(true)));
+            let nm = if self.add_name.trim().is_empty() { format!("{} {}", tr("Appareil", "Device"), self.project.devices.len() + 1) } else { self.add_name.trim().to_string() };
+            let id = self.project.add_device(nm, self.add_conn.clone(), None, false);
+            self.selected = Some(id);
+            let rt = self.rt.entry(id).or_default();
+            rt.status = Some(if all_ok { Status::Online } else { Status::Offline });
+            self.mark_dirty();
+            self.status = tr("Appareil ajouté. Clique sur « Vue en direct » ou ajoute des lignes à sa table.", "Device added. Click “Live view” or add rows to its table.").into();
+            open = false;
+        }
+        if !open {
+            self.add_open = false;
+            self.wiz_step = 1;
+            self.wiz_tests = None;
+            self.wiz_busy = false;
+            self.add_name.clear();
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        // ---- Assistant d'ajout d'un appareil (3 étapes : liaison, réglages, test)
+        if self.add_open {
+            self.wizard(ctx);
         }
 
         // ---- Scan
         if self.scan_open {
             let mut open = true;
-            egui::Window::new(tr("🔍 Scanner", "🔍 Scan")).open(&mut open).default_width(520.0).show(ctx, |ui| {
+            egui::Window::new(tr("Scanner", "Scan")).open(&mut open).default_width(520.0).show(ctx, |ui| {
                 ui.label(tr("Les appareils trouvés sont ajoutés à la liste avec l'état « détecté ».", "Devices found are added to the list with the status “found”."));
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.scan_serial, false, "Ethernet (IP)");
@@ -1954,6 +2525,7 @@ impl App {
                         ui.label(tr("Ports série :", "Serial ports:"));
                         if ui.button(tr("↻ Actualiser", "↻ Refresh")).clicked() {
                             self.serial_ports = list_serial_ports();
+                            self.port_labels = serial_port_labels();
                             self.serial_sel = vec![true; self.serial_ports.len()];
                         }
                     });
@@ -1983,7 +2555,7 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.scan_busy, egui::Button::new(tr("🔍 Lancer le scan", "🔍 Start the scan"))).clicked() {
+                    if ui.add_enabled(!self.scan_busy, egui::Button::new(tr("Lancer le scan", "Start the scan"))).clicked() {
                         self.start_scan(ctx);
                     }
                     if self.scan_busy {
@@ -2057,12 +2629,12 @@ impl App {
             let mut del = None;
             egui::Window::new(tr("Modèles de table", "Table templates")).open(&mut open).show(ctx, |ui| {
                 if self.project.templates.is_empty() {
-                    ui.label(RichText::new(tr("Aucun modèle. Depuis un appareil : ➕ Ajouter des lignes > Enregistrer cette table comme modèle.", "No template. From a device: ➕ Add rows > Save this table as a template.")).color(grey()));
+                    ui.label(RichText::new(tr("Aucun modèle. Depuis un appareil : + Ajouter des lignes > Enregistrer cette table comme modèle.", "No template. From a device: + Add rows > Save this table as a template.")).color(grey()));
                 }
                 for (i, t) in self.project.templates.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} — {} {}", t.name, t.rows.len(), tr("ligne(s)", "row(s)")));
-                        if ui.small_button("🗑").clicked() {
+                        if ui.small_button("×").clicked() {
                             del = Some(i);
                         }
                     });
@@ -2078,7 +2650,7 @@ impl App {
         // ---- Décodeur de trame
         if self.hex_open {
             let mut open = true;
-            egui::Window::new(tr("🔢 Décodeur de trame hexa", "🔢 Hex frame decoder")).open(&mut open).default_width(760.0).show(ctx, |ui| self.hex_ui(ui));
+            egui::Window::new(tr("Décodeur de trame hexa", "Hex frame decoder")).open(&mut open).default_width(760.0).show(ctx, |ui| self.hex_ui(ui));
             self.hex_open = open;
         }
 
@@ -2203,6 +2775,115 @@ fn ago(secs: u64) -> String {
     if tr("f", "e") == "e" { format!("{secs} s ago") } else { format!("il y a {secs} s") }
 }
 
+/// Formulaire de réglage de la liaison : une ligne par réglage (icône d'état, libellé, champ et note).
+fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std::collections::HashMap<String, String>, id: u64) {
+    let pal = style::pal();
+    let serial = conn.link == Link::Serial;
+    let checks = conn.check(ports);
+    // Position de chaque réglage dans la liste des vérifications.
+    let (i_link, i_a, i_b, i_c, i_unit, i_base, i_to) = if serial { (0, 1, 2, 3, 4, 5, 6) } else { (0, 1, 2, usize::MAX, 3, 4, 5) };
+    let status = |i: usize| -> (&'static str, Color32, String, Color32) {
+        match checks.get(i) {
+            Some(c) => {
+                let (icon, col) = match c.level {
+                    Level::Ok => ("✔", green()),
+                    Level::Info => ("i", pal.info),
+                    Level::Warn => ("!", orange()),
+                    Level::Bad => ("✘", red()),
+                };
+                (icon, col, c.note.clone(), if matches!(c.level, Level::Ok | Level::Info) { grey() } else { col })
+            }
+            None => ("", grey(), String::new(), grey()),
+        }
+    };
+    let row = |ui: &mut egui::Ui, i: usize, label: &str, body: &mut dyn FnMut(&mut egui::Ui), note: Option<String>| {
+        let (icon, col, auto_note, ncol) = status(i);
+        style::status_icon(ui, icon, col);
+        ui.add(egui::Label::new(RichText::new(label).color(grey())).wrap_mode(egui::TextWrapMode::Extend));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            body(ui);
+            let n = note.unwrap_or(auto_note);
+            if !n.is_empty() {
+                ui.add(egui::Label::new(RichText::new(n).small().color(ncol)).wrap());
+            }
+        });
+        ui.end_row();
+    };
+    egui::Grid::new(("cfg_form", id)).num_columns(3).spacing([10.0, 8.0]).show(ui, |ui| {
+        row(ui, i_link, tr("Liaison", "Link"), &mut |ui| {
+            let label = match conn.link {
+                Link::Tcp => "Modbus TCP",
+                Link::RtuTcp => tr("RTU sur TCP (passerelle)", "RTU over TCP (gateway)"),
+                Link::Serial => tr("Série RTU (RS-485)", "Serial RTU (RS-485)"),
+            };
+            egui::ComboBox::from_id_salt(("f_link", id)).width(270.0).selected_text(label).show_ui(ui, |ui| {
+                ui.selectable_value(&mut conn.link, Link::Tcp, "Modbus TCP");
+                ui.selectable_value(&mut conn.link, Link::RtuTcp, tr("RTU sur TCP (passerelle)", "RTU over TCP (gateway)"));
+                ui.selectable_value(&mut conn.link, Link::Serial, tr("Série RTU (RS-485)", "Serial RTU (RS-485)"));
+            });
+        }, None);
+        if serial {
+            let pname = |p: &str| labels.get(p).cloned().unwrap_or_else(|| p.to_string());
+            let detected = ports.iter().any(|p| *p == conn.serial);
+            let port_note = if detected && !conn.serial.is_empty() { Some(format!("{} · {}", conn.serial, tr("détecté sur cet ordinateur", "detected on this computer"))) } else { None };
+            row(ui, i_a, tr("Port série", "Serial port"), &mut |ui| {
+                let shown = if conn.serial.is_empty() { "—".to_string() } else { pname(&conn.serial) };
+                egui::ComboBox::from_id_salt(("f_port", id)).width(270.0).selected_text(shown).show_ui(ui, |ui| {
+                    for p in ports {
+                        ui.selectable_value(&mut conn.serial, p.clone(), pname(p));
+                    }
+                });
+                if !detected {
+                    ui.add(egui::TextEdit::singleline(&mut conn.serial).desired_width(270.0).hint_text("COM3, /dev/ttyUSB0…"));
+                }
+            }, port_note);
+            row(ui, i_b, tr("Vitesse", "Speed"), &mut |ui| {
+                egui::ComboBox::from_id_salt(("f_baud", id)).width(270.0).selected_text(format!("{} baud", conn.baud)).show_ui(ui, |ui| {
+                    for b in [1200u32, 2400, 4800, 9600, 19200, 38400, 57600, 115200] {
+                        ui.selectable_value(&mut conn.baud, b, format!("{b} baud"));
+                    }
+                });
+            }, None);
+            row(ui, i_c, tr("Format des octets", "Byte format"), &mut |ui| {
+                let t = match conn.parity {
+                    ParityArg::None => tr("Aucune (8N1)", "None (8N1)"),
+                    ParityArg::Even => tr("Paire (8E1)", "Even (8E1)"),
+                    ParityArg::Odd => tr("Impaire (8O1)", "Odd (8O1)"),
+                };
+                egui::ComboBox::from_id_salt(("f_par", id)).width(270.0).selected_text(t).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut conn.parity, ParityArg::None, tr("Aucune (8N1)", "None (8N1)"));
+                    ui.selectable_value(&mut conn.parity, ParityArg::Even, tr("Paire (8E1)", "Even (8E1)"));
+                    ui.selectable_value(&mut conn.parity, ParityArg::Odd, tr("Impaire (8O1)", "Odd (8O1)"));
+                });
+            }, None);
+        } else {
+            row(ui, i_a, tr("Adresse IP ou nom", "IP address or name"), &mut |ui| {
+                ui.add(egui::TextEdit::singleline(&mut conn.host).desired_width(270.0));
+            }, None);
+            row(ui, i_b, "Port", &mut |ui| {
+                ui.add(egui::DragValue::new(&mut conn.port).range(1..=65535));
+            }, None);
+        }
+        row(ui, i_unit, tr("Adresse esclave", "Slave address"), &mut |ui| {
+            ui.add(egui::DragValue::new(&mut conn.unit).range(0..=255));
+        }, None);
+        row(ui, i_to, tr("Délai de réponse (ms)", "Response timeout (ms)"), &mut |ui| {
+            ui.add(egui::DragValue::new(&mut conn.timeout_ms).range(100..=10000).speed(10.0));
+        }, None);
+        row(ui, i_base, tr("Adresses", "Addresses"), &mut |ui| {
+            egui::Frame::new().stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(8).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut conn.address_base, 0, tr("Commence à 0", "Starts at 0"));
+                    ui.selectable_value(&mut conn.address_base, 1, tr("Commence à 1", "Starts at 1"));
+                });
+            });
+        }, Some(tr("Convention Modbus : l'adresse saisie est envoyée telle quelle. Si les valeurs sont décalées d'un cran, essaie « Commence à 1 ».", "Modbus convention: the address you type is sent as is. If values are off by one, try “Starts at 1”.").to_string()));
+    });
+}
+
+#[allow(dead_code)]
 fn conn_editor(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String]) {
     ui.horizontal(|ui| {
         ui.label(tr("Liaison :", "Link:"));
@@ -2345,20 +3026,31 @@ impl eframe::App for App {
         if self.journal_open {
             egui::Panel::bottom("journal").resizable(true).default_size(190.0).show(ui, |ui| self.journal_ui(ui));
         }
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if self.scan_busy || self.explore_busy {
-                    ui.spinner();
-                }
-                if let Some(l) = self.live.as_ref().filter(|l| !l.once) {
-                    let name = self.project.device(l.dev).map(|d| d.name.clone()).unwrap_or_default();
-                    ui.label(RichText::new(format!("{} : {name}", self.t(tr("● EN DIRECT", "● LIVE"), "● LIVE"))).color(green()).strong());
-                }
-                ui.label(&self.status);
+        let pal = style::pal();
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::new().fill(pal.surface).stroke(egui::Stroke::new(1.0, pal.line)).inner_margin(egui::Margin::symmetric(14, 6)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.scan_busy || self.explore_busy {
+                        ui.spinner();
+                    }
+                    let (txt, col) = self.link_summary();
+                    ui.label(RichText::new(format!("● {txt}")).small().family(style::semibold()).color(col));
+                    if let Some(d) = self.selected.and_then(|id| self.rt.get(&id)).map(|r| &r.diag).filter(|d| d.unstable()) {
+                        ui.label(RichText::new(format!("! {} : {} {} {}", tr("liaison instable", "unstable link"), d.fails(), tr("échecs sur", "failures out of"), d.win.len())).small().family(style::semibold()).color(red()));
+                    }
+                    let live_on = self.live.as_ref().is_some_and(|l| !l.once);
+                    let (lt, lc) = if live_on { (format!("{} ({} s)", tr("vue en direct active", "live view on"), self.interval_s), green()) } else { (tr("vue en direct arrêtée", "live view stopped").to_string(), grey()) };
+                    ui.label(RichText::new(lt).small().color(lc));
+                    ui.label(RichText::new("|").small().color(grey()));
+                    ui.label(RichText::new(&self.status).small().color(grey()));
+                });
             });
-        });
         if self.side_open {
-            egui::Panel::left("devices").default_size(290.0).show(ui, |ui| self.list_ui(ui, &ctx));
+            egui::Panel::left("devices")
+                .default_size(290.0)
+                .frame(egui::Frame::new().fill(style::pal().surface).inner_margin(egui::Margin::same(12)).stroke(egui::Stroke::new(1.0, style::pal().line)))
+                .show(ui, |ui| self.list_ui(ui, &ctx));
         }
         egui::CentralPanel::default_margins().show(ui, |ui| self.device_ui(ui, &ctx));
         self.dialogs(&ctx);

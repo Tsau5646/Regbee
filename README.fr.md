@@ -4,78 +4,126 @@
 
 Explorateur de registres **Modbus** open source, en Rust, pour Linux, macOS et Windows. Une fenêtre graphique pour explorer un appareil, une ligne de commande pour automatiser.
 
-- **Trouver** des appareils : Modbus TCP, RTU sur TCP (passerelles), RTU série (RS-485 / USB).
-- **Explorer** leur table : lecture des 4 zones (coils, discrete inputs, input registers, holding registers), décodage dans tous les formats et ordres d'octets, identification (FC 0x2B/0x0E).
-- **Comparer, journaliser, exporter** : comparaison avant / après, journal des trames, rapports CSV / JSON / texte.
-- **Écrire** (optionnel, verrouillé par défaut) : FC05 / FC06 / FC16, avec relecture et test réversible.
-- Interface **bilingue** (français / anglais) et aide intégrée (`F1`).
+![Regbee : fenêtre principale, vue en direct et état de la liaison](docs/main-light.png)
+![Regbee : toutes les lectures des registres bruts d'une ligne](docs/raw-light.png)
 
-> ⚠ Regbee lit par défaut. L'écriture est désactivée appareil par appareil et demande une confirmation explicite. **N'écris jamais sur un équipement en production** : teste sur un appareil de test ou sur le simulateur.
+## Pourquoi Regbee ?
+
+Explorer un appareil Modbus inconnu, c'est souvent jongler entre un vieil outil Windows, quelques scripts à moitié finis et une calculatrice pour deviner l'ordre des octets. Regbee réunit tout dans un petit programme gratuit et multiplateforme :
+
+- **Trouver et connecter** : Modbus TCP, RTU sur TCP (passerelles) et RTU série (RS-485 / USB), avec un assistant « Ajouter un appareil » pas à pas et des scans réseau / série.
+- **Décoder en un clic** : clique sur la valeur brute d'une ligne pour voir les mêmes registres lus de toutes les façons (16/32/64 bits, signé / non signé / flottant, ASCII, tous les ordres d'octets), puis choisis la bonne.
+- **Voir la santé de la liaison** : temps de réponse en direct (moyenne / max), taux de réussite sur les 20 dernières requêtes, alerte « liaison instable » et dernière erreur.
+- **Réutiliser son travail** : import / export des tables en CSV, rapports horodatés (CSV, JSON, texte), rejeu d'un plan de lecture en ligne de commande.
+
+> ⚠ Regbee lit par défaut. L'écriture est désactivée appareil par appareil et demande une confirmation explicite. **N'écris jamais sur un équipement en production** : utilise un appareil de test ou le simulateur. L'écriture (FC05 / FC06 / FC16) n'a pas encore été éprouvée sur du matériel réel.
 
 ## Installation
 
-Des exécutables sont publiés pour chaque version (onglet *Releases*). Pour compiler soi-même (Rust stable) :
+1. **Télécharge** l'exécutable de ton système sur la [page Releases](https://github.com/Tsau5646/Regbee/releases) et décompresse-le. Il contient `regbee` (ligne de commande) et `regbee-gui` (fenêtre).
+2. **Premier lancement**, car les exécutables ne sont pas encore signés :
+   - **macOS** : clic droit › Ouvrir. Ou, dans un terminal : `xattr -dr com.apple.quarantine regbee-gui regbee`.
+   - **Windows** : SmartScreen affiche « Windows a protégé votre ordinateur » : clique sur « Informations complémentaires » › « Exécuter quand même ».
+   - **Linux** : `chmod +x regbee regbee-gui`. La fenêtre demande `libxkbcommon-x11` et un pilote graphique (OpenGL / Vulkan). Pour un port série, ajoute-toi au groupe `dialout` (`sudo usermod -aG dialout $USER`, puis reconnecte-toi).
+
+Pour compiler à partir des sources (Rust stable) :
 
 ```bash
 cargo build --release                    # ligne de commande : target/release/regbee
 cargo build --release --features gui     # + fenêtre : target/release/regbee-gui
 ```
 
-Linux : la fenêtre nécessite `libxkbcommon-x11` et un pilote graphique (OpenGL / Vulkan). macOS : au premier lancement d'un exécutable non signé, clic droit › Ouvrir.
-
 ## S'entraîner sans matériel
 
 ```bash
 ./target/release/regbee sim              # appareil simulé sur 127.0.0.1:5020, esclave 1
-./target/release/regbee-gui              # puis « ➕ Ajouter » : 127.0.0.1, port 5020
+./target/release/regbee-gui              # puis « + Ajouter » : Ethernet, 127.0.0.1, port 5020
 ```
 
 ## La fenêtre
 
 | Fonction | Où |
 |---|---|
-| Liste d'appareils, voyants (en ligne / hors ligne / détecté) | à gauche ; **Scanner** (réseau ou série) ou **Ajouter** |
-| Table d'échange : saisie, import CSV, lecture de l'appareil, modèles | **➕ Ajouter des lignes** |
+| Cartes d'appareils avec voyants (en ligne / hors ligne / trouvé) | à gauche ; **+ Ajouter** (assistant en 3 étapes), **Scanner** (réseau ou série) |
+| Table d'échange : lignes à la main, import CSV, lecture de l'appareil, modèles | **+ Ajouter des lignes** |
 | Lecture unique ou vue en direct | **Lire une fois** (`⌘R`) · **Vue en direct** (`⌘L`) |
-| Configuration validée + diagnostic de liaison | panneau **Configuration & état** |
-| Formats : entiers 8 à 64 bits, float32/64, ASCII, hex ; 4 ordres d'octets ; coef. / décalage | colonnes Type, Taille, Ordre, Coef. |
-| Groupes colorés, déplacement par glisser-déposer, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, barre de mode |
-| Comparaison avant / après | ☆ puis **📌 Comparer** |
-| Écriture protégée (mot de déverrouillage « Regbee ») | ✎ ou **🔒 Écriture** |
+| Réglages validés + état de la liaison (qualité sur les 20 dernières requêtes) | carte « Réglages et état de la liaison », bouton **Modifier** |
+| Toutes les lectures des registres bruts (16/32/64 bits, tous les ordres, ASCII) | clic sur la valeur **Brut** d'une ligne |
+| Formats : entiers 8–64 bits, float32/64, ASCII, hex ; 4 ordres d'octets (`ABCD` `CDAB` `BADC` `DCBA`) ; coefficient / décalage | colonnes Type, Taille, Ordre, Coef. |
+| Groupes colorés, lignes déplaçables, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, barre de mode |
+| Comparaison avant / après | ☆ puis **Comparer** |
+| Écriture protégée (mot de déverrouillage « Regbee ») | **Écriture** |
 | Journal des trames | `⌘J` |
-| Rapport CSV / JSON / texte | `⌘E` |
+| Rapport CSV / JSON / texte, horodaté (UTC) | `⌘E` |
 | Décodeur de trame hexa | menu **Outils** |
 | Aide complète avec recherche | `F1` |
 
-Les projets (appareils + tables) se sauvegardent automatiquement et s'exportent en JSON (Fichier › Enregistrer le projet sous…).
+Les projets (appareils + tables) sont enregistrés automatiquement et exportables en JSON (Fichier › Enregistrer le projet sous…).
 
-Format CSV importé (séparateur `;` `,` ou tabulation, en-tête facultatif) : `nom;zone;adresse;type;ordre;echelle;decalage;attendu;tolerance`. Les adresses Modicon (40001 = holding 0, 30001 = input 0, 10001 = discrete 0) sont converties.
+Format d'import CSV (séparateur `;` `,` ou tabulation, en-tête facultatif) : `nom;zone;adresse;type;ordre;échelle;décalage` (les noms de colonnes anglais sont acceptés ; les anciennes colonnes `attendu` / `tolérance` sont ignorées). Les adresses Modicon (40001 = holding 0, 30001 = input 0, 10001 = discrete 0) sont converties.
 
 ## Ligne de commande
 
+Choisis le scénario qui correspond à ton besoin.
+
+**1 · Découvrir un bus inconnu**
+
 ```bash
-regbee scan net 192.168.1.0/24                                  # découverte réseau
+regbee scan net 192.168.1.0/24                                  # découverte sur le réseau
 regbee scan net 192.168.1.10-50 --units 1-247 --framing rtu-over-tcp
 regbee ports                                                    # ports série
 regbee scan serial --ports /dev/ttyUSB0 --bauds 9600,19200 --units 1-10
-regbee probe --tcp 192.168.1.20 --unit 1 --max-address 2000 -o rapport.json
-regbee probe --serial /dev/ttyUSB0 --baud 19200 --parity even --unit 5 --format csv -o table.csv
-regbee decode "00 01 00 00 00 07 11 03 04 42 F6 E9 79"          # décoder une trame
-regbee decode "42 F6 E9 79" --format f32 --order abcd --expect 123.456 --tolerance 0.001
-regbee verify plan.json --tcp 192.168.1.20 --unit 1             # code de sortie 1 si écart
 ```
 
-`--address-base 1` : numérotation « comme un manuel » (le premier registre est le n° 1). Si les valeurs semblent décalées d'un cran, essaie l'autre choix.
+**2 · Cartographier la table d'un appareil et l'exporter**
+
+```bash
+regbee probe --tcp 192.168.1.20 --unit 1 --max-address 2000 -o rapport.json
+regbee probe --serial /dev/ttyUSB0 --baud 19200 --parity even --unit 5 --format csv -o table.csv
+```
+
+**3 · Décoder une trame capturée sur site**
+
+```bash
+regbee decode "00 01 00 00 00 07 11 03 04 42 F6 E9 79"          # décoder une trame
+regbee decode "42 F6 E9 79" --format f32 --order abcd --expect 123.456 --tolerance 0.001   # code de sortie 1 si ça diffère
+```
+
+**4 · Rejouer un plan de lecture (test rapide / CI)**
+
+`plan.json` liste les registres à lire. `verify` les lit tous et sort avec le code 1 si une lecture échoue :
+
+```json
+{
+  "checks": [
+    { "name": "Courant",  "zone": "holding", "address": 4, "format": "u16", "scale": 0.2, "unit": "A" },
+    { "name": "Énergie",  "zone": "holding", "address": 6, "format": "u32", "order": "abcd" }
+  ]
+}
+```
+
+```bash
+regbee verify plan.json --tcp 192.168.1.20 --unit 1
+```
+
+`--address-base 1` : numérotation « comme un manuel » (le premier registre porte le n° 1). Si les valeurs semblent décalées d'un cran, essaie l'autre choix. Les messages de la ligne de commande sont en français pour l'instant.
 
 ## Sécurité
 
-- Le scan et l'exploration sont **en lecture seule**. En ligne de commande l'écriture n'existe que derrière `--allow-write` (valeur restaurée ensuite).
-- N'analyse que des réseaux dont tu as l'autorisation. Sur un vieil automate, utilise `--delay-ms`.
-- Dans la fenêtre, tout échange (écritures comprises) apparaît dans le journal.
+- Scanner et explorer sont **en lecture seule**. En ligne de commande, l'écriture n'existe que derrière `--allow-write` (la valeur est restaurée ensuite).
+- Ne scanne que des réseaux que tu as le droit de scanner. Sur un vieil automate, utilise `--delay-ms`.
+- Dans la fenêtre, chaque échange (écritures comprises) apparaît dans le journal.
+
+## Feuille de route
+
+- Bibliothèque de profils / modèles d'équipements (compteurs d'énergie, variateurs, régulateurs CVC).
+- Courbes en direct (sparklines) sur les registres surveillés.
+- Messages de la ligne de commande entièrement bilingues (FR / EN).
+- Exécutables macOS et Windows signés / notariés.
 
 ## Contribuer
 
-Les issues et pull requests sont bienvenues. `cargo test --release` doit passer ; la CI compile aussi la fenêtre sur les trois systèmes.
+Les issues et pull requests sont les bienvenues. `cargo test --release` doit passer ; la CI compile aussi la fenêtre sur les trois systèmes.
 
 ## Licence
 

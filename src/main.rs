@@ -27,7 +27,7 @@ enum Cmd {
     Ports,
     /// Décode une trame hexa (Modbus TCP, RTU, PDU ou données brutes) et la compare à une valeur attendue
     Decode(DecodeArgs),
-    /// Rejoue un plan de test (JSON) sur un appareil : code de sortie 1 si une valeur diffère
+    /// Rejoue un plan de lecture (JSON) sur un appareil : code de sortie 1 si une lecture échoue
     Verify(VerifyArgs),
     /// Lance un appareil Modbus simulé pour s'entraîner
     Sim(SimArgs),

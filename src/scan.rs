@@ -167,6 +167,26 @@ pub fn list_serial_ports() -> Vec<String> {
     v
 }
 
+/// Nom lisible de chaque port série (produit USB, ex. « Moxa UPort 1150 (USB) »), quand le système le fournit.
+pub fn serial_port_labels() -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    for i in serialport::available_ports().unwrap_or_default() {
+        if let serialport::SerialPortType::UsbPort(u) = i.port_type {
+            let name = match (u.manufacturer.as_deref().map(str::trim).filter(|x| !x.is_empty()), u.product.as_deref().map(str::trim).filter(|x| !x.is_empty())) {
+                (Some(mf), Some(pr)) if pr.to_lowercase().contains(&mf.to_lowercase()) => Some(pr.to_string()),
+                (Some(mf), Some(pr)) => Some(format!("{mf} {pr}")),
+                (None, Some(pr)) => Some(pr.to_string()),
+                (Some(mf), None) => Some(mf.to_string()),
+                _ => None,
+            };
+            if let Some(n) = name {
+                m.insert(i.port_name, format!("{n} (USB)"));
+            }
+        }
+    }
+    m
+}
+
 pub fn scan_serial(ports: Vec<String>, opt: &SerialScanOptions, on_found: &(dyn Fn(&Found) + Sync)) -> Vec<Found> {
     let results = Mutex::new(Vec::new());
     let n = ports.len();

@@ -161,6 +161,38 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_style_of(Theme::Dark, style(DARK, true));
 }
 
+/// Icône d'état dessinée : « ✔ » coche, « ✘ » croix, « i » information, « ! » avertissement.
+/// Dessinée au lieu d'un caractère : certaines polices système (emojis) ignorent la couleur du texte.
+pub fn status_icon(ui: &mut egui::Ui, kind: &str, col: Color32) -> egui::Response {
+    let size = 14.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    if kind.is_empty() {
+        return resp;
+    }
+    let p = ui.painter();
+    let st = Stroke::new(2.0, col);
+    let at = |x: f32, y: f32| pos2(r.min.x + x * size, r.min.y + y * size);
+    match kind {
+        "✔" | "✓" => {
+            p.line_segment([at(0.12, 0.55), at(0.40, 0.82)], st);
+            p.line_segment([at(0.40, 0.82), at(0.90, 0.20)], st);
+        }
+        "✘" | "✗" => {
+            p.line_segment([at(0.20, 0.20), at(0.80, 0.80)], st);
+            p.line_segment([at(0.80, 0.20), at(0.20, 0.80)], st);
+        }
+        "!" => {
+            p.line_segment([at(0.5, 0.10), at(0.5, 0.60)], st);
+            p.circle_filled(at(0.5, 0.86), 1.5, col);
+        }
+        _ => {
+            p.circle_filled(at(0.5, 0.16), 1.5, col);
+            p.line_segment([at(0.5, 0.40), at(0.5, 0.90)], st);
+        }
+    }
+    resp
+}
+
 /// Logo (loupe + alvéoles) tracé en vectoriel, `size` en points.
 pub fn logo(ui: &mut egui::Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
