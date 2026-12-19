@@ -9,10 +9,18 @@ use regbee::prefs::{Cols, Lang, UiMode};
 use regbee::project::{Device, Group};
 use regbee::verify::{Check, CheckResult};
 
-const GREEN: Color32 = Color32::from_rgb(40, 160, 70);
-const RED: Color32 = Color32::from_rgb(210, 55, 55);
-const GREY: Color32 = Color32::from_rgb(130, 130, 130);
-const ORANGE: Color32 = Color32::from_rgb(225, 150, 30);
+fn green() -> Color32 {
+    crate::style::ok()
+}
+fn red() -> Color32 {
+    crate::style::bad()
+}
+fn orange() -> Color32 {
+    crate::style::warn()
+}
+fn grey() -> Color32 {
+    crate::style::mute()
+}
 pub const ROW_H: f32 = 28.0;
 const HEAD_H: f32 = 26.0;
 const ACT_W: f32 = 52.0;
@@ -145,9 +153,9 @@ impl Col {
             Col::Name => 160.0,
             Col::Zone => 140.0,
             Col::Addr => 96.0,
-            Col::Kind => 100.0,
+            Col::Kind => 108.0,
             Col::Size => 120.0,
-            Col::Order => 70.0,
+            Col::Order => 86.0,
             Col::Coef | Col::Offset => 66.0,
             Col::Group => 100.0,
             Col::Value => 120.0,
@@ -357,12 +365,12 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                     ui.add_space(6.0);
                                     let hid = ui.make_persistent_id(("drag", dev_id, i));
                                     ui.dnd_drag_source(hid, i, |ui| {
-                                        ui.label(RichText::new("⠿").color(GREY)).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
+                                        ui.label(RichText::new("⠿").color(grey())).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
                                     });
                                     match r {
-                                        Some(r) if r.ok => ui.label(RichText::new("✔").color(GREEN).strong()),
-                                        Some(r) => ui.label(RichText::new("✘").color(RED).strong()).on_hover_text(&r.detail),
-                                        None => ui.label(RichText::new("·").color(GREY)),
+                                        Some(r) if r.ok => ui.label(RichText::new("✔").color(green()).strong()),
+                                        Some(r) => ui.label(RichText::new("✘").color(red()).strong()).on_hover_text(&r.detail),
+                                        None => ui.label(RichText::new("·").color(grey())),
                                     };
                                 }
                                 Col::Name => {
@@ -443,12 +451,12 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Value => {
                                     match r {
-                                        Some(r) if r.ok => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "lisible".into())).strong().size(15.0).color(GREEN)),
-                                        Some(r) => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "—".into())).strong().size(15.0).color(RED)),
-                                        None => ui.label(RichText::new("—").color(GREY)),
+                                        Some(r) if r.ok => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "lisible".into())).strong().size(15.0).color(green())),
+                                        Some(r) => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "—".into())).strong().size(15.0).color(red())),
+                                        None => ui.label(RichText::new("—").color(grey())),
                                     };
                                     if let Some(b) = changed {
-                                        ui.label(RichText::new(format!("{} {b}", lang.pick("avant :", "before:"))).small().color(ORANGE));
+                                        ui.label(RichText::new(format!("{} {b}", lang.pick("avant :", "before:"))).small().color(orange()));
                                     }
                                 }
                                 Col::Unit => {
@@ -456,7 +464,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Raw => {
                                     let raw = r.map(|r| r.raw.iter().map(|w| format!("{w:04X}")).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-                                    ui.label(RichText::new(raw).monospace().color(GREY));
+                                    ui.label(RichText::new(raw).monospace().color(grey()));
                                 }
                             }
                         });
@@ -485,7 +493,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             .column(Column::exact(act_w - 2.0))
             .header(HEAD_H, |mut h| {
                 h.col(|ui| {
-                    ui.label(RichText::new("⋯").color(GREY)).on_hover_text(lang.pick("Actions (colonne fixe)", "Actions (fixed column)"));
+                    ui.label(RichText::new("⋯").color(grey())).on_hover_text(lang.pick("Actions (colonne fixe)", "Actions (fixed column)"));
                 });
             })
             .body(|body| {
@@ -496,13 +504,13 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                             if o.mode != UiMode::Simple {
                                 let on = o.pinned.get(i).copied().unwrap_or(false);
                                 let tip = if on { lang.pick("Retirer de la comparaison", "Remove from the comparison") } else { lang.pick("Ajouter à la comparaison (avec d'autres lignes, même d'autres appareils)", "Add to the comparison (with other rows, even from other devices)") };
-                                let star = if on { RichText::new("★").color(ORANGE) } else { RichText::new("☆").color(GREY) };
+                                let star = if on { RichText::new("★").color(orange()) } else { RichText::new("☆").color(grey()) };
                                 if ui.small_button(star).on_hover_text(tip).clicked() {
                                     out.toggle_pin = Some(i);
                                 }
                             }
                             let can_write = regbee::write::writable(&dev.table[i]).is_ok();
-                            let wcol = if !can_write { GREY } else if o.write_on { Color32::from_rgb(210, 55, 55) } else { ui.visuals().text_color() };
+                            let wcol = if !can_write { grey() } else if o.write_on { red() } else { ui.visuals().text_color() };
                             let wtip = if !can_write {
                                 lang.pick("Lecture seule : cette zone ne peut pas être écrite", "Read-only: this zone cannot be written")
                             } else if o.write_on {
@@ -541,7 +549,7 @@ fn address_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, mode: A
     let mut text: String = if focused { ui.data(|d| d.get_temp::<String>(eid)).unwrap_or_else(|| shown.clone()) } else { shown };
     let parsed = parse_address(&text, mode, &c.zone, base);
     let bad = parsed.is_err() && focused;
-    let resp = ui.add(egui::TextEdit::singleline(&mut text).id(eid).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).text_color_opt(if bad { Some(RED) } else { None }));
+    let resp = ui.add(egui::TextEdit::singleline(&mut text).id(eid).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).text_color_opt(if bad { Some(red()) } else { None }));
     let hint = lang.pick(
         "Auto : 0x… = hexadécimal, 40001 = Modicon, sinon décimal. Le mode se change dans Affichage.",
         "Auto: 0x… = hexadecimal, 40001 = Modicon, otherwise decimal. Change the mode in View.",

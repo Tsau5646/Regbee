@@ -19,15 +19,26 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "../gui/style.rs"]
+mod style;
 #[path = "../gui/table.rs"]
 mod table;
 #[path = "../gui/help.rs"]
 mod help;
 
-const GREEN: Color32 = Color32::from_rgb(40, 160, 70);
-const RED: Color32 = Color32::from_rgb(210, 55, 55);
-const ORANGE: Color32 = Color32::from_rgb(225, 150, 30);
-const GREY: Color32 = Color32::from_rgb(130, 130, 130);
+fn green() -> Color32 {
+    crate::style::ok()
+}
+fn red() -> Color32 {
+    crate::style::bad()
+}
+fn orange() -> Color32 {
+    crate::style::warn()
+}
+fn grey() -> Color32 {
+    crate::style::mute()
+}
+
 const MAX_EXPLORE_ROWS: usize = 500;
 
 // Raccourcis : `COMMAND` = ⌘ sur macOS, Ctrl sous Windows et Linux (egui s'en charge).
@@ -57,10 +68,10 @@ enum Status {
 impl Status {
     fn color(self) -> Color32 {
         match self {
-            Status::Unknown => GREY,
-            Status::Detected => ORANGE,
-            Status::Online => GREEN,
-            Status::Offline => RED,
+            Status::Unknown => grey(),
+            Status::Detected => orange(),
+            Status::Online => green(),
+            Status::Offline => red(),
         }
     }
     fn label(self) -> &'static str {
@@ -975,7 +986,7 @@ impl App {
             None => t("Aucun point figé : épingle des lignes (★ dans la table), puis « Figer ».", "No frozen point: pin some rows (★ in the table), then press “Freeze”.").to_string(),
         };
         egui::Window::new(t("Comparer avant / après", "Compare before / after")).open(&mut open).default_width(620.0).show(ctx, |ui| {
-            ui.label(RichText::new(info).color(GREY));
+            ui.label(RichText::new(info).color(grey()));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 do_freeze = ui.add_enabled(!self.pins.is_empty(), egui::Button::new(t("📌 Figer les valeurs", "📌 Freeze the values"))).clicked();
@@ -984,7 +995,7 @@ impl App {
                 do_clear_pins = ui.add_enabled(!self.pins.is_empty(), egui::Button::new(t("Vider la sélection", "Clear selection"))).clicked();
             });
             ui.collapsing(t("+ Ajouter des lignes", "+ Add rows"), |ui| {
-                ui.label(RichText::new(t("Coche les lignes à comparer, sur un ou plusieurs appareils.", "Tick the rows to compare, on one or several devices.")).small().color(GREY));
+                ui.label(RichText::new(t("Coche les lignes à comparer, sur un ou plusieurs appareils.", "Tick the rows to compare, on one or several devices.")).small().color(grey()));
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     for d in &self.project.devices {
                         ui.collapsing(d.name.clone(), |ui| {
@@ -1005,7 +1016,7 @@ impl App {
             });
             ui.separator();
             if rows.is_empty() {
-                ui.label(RichText::new(t("Rien à comparer. Utilise « + Ajouter des lignes » ou ☆ dans la table (modes Expert / Personnalisé).", "Nothing to compare. Use “+ Add rows” or ☆ in the table (Expert / Custom modes).")).color(GREY));
+                ui.label(RichText::new(t("Rien à comparer. Utilise « + Ajouter des lignes » ou ☆ dans la table (modes Expert / Personnalisé).", "Nothing to compare. Use “+ Add rows” or ☆ in the table (Expert / Custom modes).")).color(grey()));
             } else {
                 egui::Grid::new("cmp_grid").num_columns(5).striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
                     for h in [t("Appareil", "Device"), t("Ligne", "Row"), t("Avant", "Before"), t("Maintenant", "Now"), t("Écart", "Change")] {
@@ -1018,7 +1029,7 @@ impl App {
                         ui.label(RichText::new(before).monospace());
                         ui.label(RichText::new(format!("{now} {unit}")).monospace().strong());
                         let txt = RichText::new(delta).monospace().strong();
-                        ui.label(if *ch { txt.color(ORANGE) } else { txt });
+                        ui.label(if *ch { txt.color(orange()) } else { txt });
                         ui.end_row();
                     }
                 });
@@ -1044,7 +1055,7 @@ impl App {
         let Some(dev) = self.project.device(dlg.dev).cloned() else { return };
         let lang = self.prefs.lang;
         let t = |fr: &'static str, en: &'static str| lang.pick(fr, en);
-        let red = Color32::from_rgb(210, 55, 55);
+        let red = red();
         let on = self.write_on.contains(&dev.id);
         let (mut open, mut enable, mut do_write) = (true, false, false);
         let title = if dlg.check.is_some() { t("Écrire une valeur", "Write a value") } else { t("Activer l'écriture", "Enable writing") };
@@ -1069,7 +1080,7 @@ impl App {
                     gr.request_focus();
                 }
                 let ok = dlg.gate.trim().eq_ignore_ascii_case(WRITE_WORD);
-                let mut b = egui::Button::new(RichText::new(t("Activer l'écriture pour cet appareil", "Enable writing for this device")).color(if ok { Color32::WHITE } else { GREY }));
+                let mut b = egui::Button::new(RichText::new(t("Activer l'écriture pour cet appareil", "Enable writing for this device")).color(if ok { Color32::WHITE } else { grey() }));
                 if ok {
                     b = b.fill(red);
                 }
@@ -1111,10 +1122,10 @@ impl App {
                             ui.end_row();
                         });
                         for n in &p.notes {
-                            ui.label(RichText::new(format!("⚠ {n}")).color(ORANGE));
+                            ui.label(RichText::new(format!("⚠ {n}")).color(orange()));
                         }
                         if dev.conn.link == Link::Serial && dev.conn.unit == 0 {
-                            ui.label(RichText::new(t("⚠ Esclave 0 = diffusion (broadcast) : aucune réponse ne reviendra.", "⚠ Slave 0 = broadcast: no answer will come back.")).color(ORANGE));
+                            ui.label(RichText::new(t("⚠ Esclave 0 = diffusion (broadcast) : aucune réponse ne reviendra.", "⚠ Slave 0 = broadcast: no answer will come back.")).color(orange()));
                         }
                     }
                     Some(Err(e)) if !dlg.text.trim().is_empty() => {
@@ -1128,7 +1139,7 @@ impl App {
                 ui.add_space(6.0);
                 let ready = matches!(plan, Some(Ok(_))) && !dlg.busy;
                 let label = format!("{} {} {} « {} »", t("Écrire", "Write"), if dlg.text.trim().is_empty() { "…" } else { dlg.text.trim() }, t("dans", "in"), c.name);
-                let mut b = egui::Button::new(RichText::new(label).color(if ready { Color32::WHITE } else { GREY }));
+                let mut b = egui::Button::new(RichText::new(label).color(if ready { Color32::WHITE } else { grey() }));
                 if ready {
                     b = b.fill(red);
                 }
@@ -1136,11 +1147,11 @@ impl App {
                     do_write = true;
                 }
                 if dlg.busy {
-                    ui.label(RichText::new(t("Écriture en cours…", "Writing…")).color(GREY));
+                    ui.label(RichText::new(t("Écriture en cours…", "Writing…")).color(grey()));
                 }
             } else if let Some(steps) = &dlg.steps {
                 for s in steps {
-                    ui.label(RichText::new(format!("{} {}", if s.ok { "✔" } else { "✘" }, s.text)).color(if s.ok { GREEN } else { red }));
+                    ui.label(RichText::new(format!("{} {}", if s.ok { "✔" } else { "✘" }, s.text)).color(if s.ok { green() } else { red }));
                 }
                 ui.add_space(6.0);
                 if ui.button(t("Écrire une autre valeur", "Write another value")).clicked() {
@@ -1211,7 +1222,7 @@ impl App {
         let t = |fr: &'static str, en: &'static str| lang.pick(fr, en);
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("Journal des échanges", "Exchange log")).strong());
-            ui.label(RichText::new(format!("({})", self.journal.len())).color(GREY));
+            ui.label(RichText::new(format!("({})", self.journal.len())).color(grey()));
             ui.checkbox(&mut self.journal_errors_only, t("Erreurs seulement", "Errors only"));
             if ui.button(t("Vider", "Clear")).clicked() {
                 self.journal.clear();
@@ -1239,7 +1250,7 @@ impl App {
         egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             for e in self.journal.iter().filter(|e| !self.journal_errors_only || e.is_err()) {
                 let txt = RichText::new(e.line()).monospace().size(12.0);
-                ui.add(egui::Label::new(if e.is_err() { txt.color(RED) } else { txt }).extend());
+                ui.add(egui::Label::new(if e.is_err() { txt.color(red()) } else { txt }).extend());
             }
         });
     }
@@ -1273,7 +1284,8 @@ impl App {
         };
         let has_dev = self.selected.is_some();
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.label(RichText::new("🐝 Regbee").strong());
+            style::logo(ui, 20.0);
+            ui.label(RichText::new("Regbee").family(style::semibold()).size(14.0));
             ui.add_space(6.0);
             ui.menu_button(t("Fichier", "File"), |ui| {
                 if item(ui, t("Nouvel appareil…", "New device…"), Some(&SC_NEW), true) {
@@ -1453,7 +1465,7 @@ impl App {
                     }
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new(t("Les raccourcis suivent le système : ⌘ sur macOS, Ctrl sous Windows et Linux.", "Shortcuts follow the system: ⌘ on macOS, Ctrl on Windows and Linux.")).small().color(GREY));
+                ui.label(RichText::new(t("Les raccourcis suivent le système : ⌘ sur macOS, Ctrl sous Windows et Linux.", "Shortcuts follow the system: ⌘ on macOS, Ctrl on Windows and Linux.")).small().color(grey()));
             });
             self.keys_open = open;
         }
@@ -1471,7 +1483,10 @@ impl App {
         if self.about_open {
             let mut open = true;
             egui::Window::new(t("À propos de Regbee", "About Regbee")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.heading("🐝 Regbee");
+                ui.horizontal(|ui| {
+                    style::logo(ui, 36.0);
+                    ui.heading("Regbee");
+                });
                 ui.label(format!("{} {}", t("Version", "Version"), env!("CARGO_PKG_VERSION")));
                 ui.label(t("Explorateur de registres Modbus (TCP, RTU, RTU sur TCP).", "Modbus register explorer (TCP, RTU, RTU over TCP)."));
                 ui.label("GPL-3.0-or-later");
@@ -1495,7 +1510,7 @@ impl App {
         }
         ui.separator();
         if self.project.devices.is_empty() {
-            ui.label(RichText::new(tr("Aucun appareil.\nAjoute-en un à la main ou lance un scan.", "No device.\nAdd one by hand or run a scan.")).color(GREY));
+            ui.label(RichText::new(tr("Aucun appareil.\nAjoute-en un à la main ou lance un scan.", "No device.\nAdd one by hand or run a scan.")).color(grey()));
         }
         let mut pick = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1508,7 +1523,7 @@ impl App {
                         ui.vertical(|ui| {
                             let r = ui.selectable_label(sel, RichText::new(&d.name).strong());
                             ui.label(RichText::new(format!("{} · {} {}", st.label(), d.table.len(), tr("ligne(s)", "row(s)"))).small().color(st.color()));
-                            ui.label(RichText::new(d.conn.label()).small().color(GREY));
+                            ui.label(RichText::new(d.conn.label()).small().color(grey()));
                             r
                         })
                         .inner
@@ -1566,11 +1581,11 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut dev.name).font(egui::TextStyle::Heading).desired_width(320.0));
             ui.label(RichText::new(st.label()).color(st.color()).strong());
             if let Some(e) = self.rt.get(&id).and_then(|r| r.error.clone()) {
-                ui.label(RichText::new(format!("— {e}")).color(RED));
+                ui.label(RichText::new(format!("— {e}")).color(red()));
             }
         });
         if let Some(idn) = &dev.identity {
-            ui.label(RichText::new(format!("{} : {idn}", tr("Identification", "Identification"))).color(GREY));
+            ui.label(RichText::new(format!("{} : {idn}", tr("Identification", "Identification"))).color(grey()));
         }
         let mut reset_diag = false;
         egui::CollapsingHeader::new(RichText::new(tr("⚙ Configuration & état", "⚙ Configuration & status")).strong()).default_open(true).show(ui, |ui| {
@@ -1581,7 +1596,7 @@ impl App {
                 if ui.button(tr("⏹ Arrêter la vue en direct", "⏹ Stop the live view")).clicked() {
                     self.stop_live();
                 }
-                ui.label(RichText::new(tr("● EN DIRECT", "● LIVE")).color(GREEN).strong());
+                ui.label(RichText::new(tr("● EN DIRECT", "● LIVE")).color(green()).strong());
             } else if ui.button(tr("▶ Vue en direct", "▶ Live view")).clicked() {
                 self.start_live(ctx, id, false);
             }
@@ -1632,7 +1647,7 @@ impl App {
                 }
                 ui.menu_button(tr("Appliquer un modèle", "Apply a template"), |ui| {
                     if self.project.templates.is_empty() {
-                        ui.label(RichText::new(tr("Aucun modèle enregistré", "No saved template")).color(GREY));
+                        ui.label(RichText::new(tr("Aucun modèle enregistré", "No saved template")).color(grey()));
                     }
                     for t in self.project.templates.clone() {
                         if ui.button(format!("{} ({} {})", t.name, t.rows.len(), tr("lignes", "rows"))).clicked() {
@@ -1662,12 +1677,12 @@ impl App {
         ui.horizontal(|ui| {
             ui.strong(format!("{} : {} {}", tr("Table d'échange", "Exchange table"), dev.table.len(), tr("ligne(s)", "row(s)")));
             if !res.is_empty() {
-                ui.label(RichText::new(format!("✔ {ok}")).color(GREEN).strong());
+                ui.label(RichText::new(format!("✔ {ok}")).color(green()).strong());
                 if ko > 0 {
-                    ui.label(RichText::new(format!("✘ {ko}")).color(RED).strong());
+                    ui.label(RichText::new(format!("✘ {ko}")).color(red()).strong());
                 }
                 if let Some(t) = self.rt.get(&id).and_then(|r| r.last) {
-                    ui.label(RichText::new(format!("{} {}", tr("dernière lecture", "last read"), ago(t.elapsed().as_secs()))).color(GREY));
+                    ui.label(RichText::new(format!("{} {}", tr("dernière lecture", "last read"), ago(t.elapsed().as_secs()))).color(grey()));
                 }
             }
         });
@@ -1678,7 +1693,7 @@ impl App {
         let lang = self.prefs.lang;
         let (cols, hidden) = table::resolve_cols(self.prefs.ui_mode, &self.prefs.custom_cols, self.prefs.hide_empty, &dev, res);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(lang.pick("Mode :", "Mode:")).color(GREY));
+            ui.label(RichText::new(lang.pick("Mode :", "Mode:")).color(grey()));
             let mut mode = self.prefs.ui_mode;
             for (m, fr, en) in [(UiMode::Simple, "Simplifié", "Simple"), (UiMode::Expert, "Expert", "Expert"), (UiMode::Custom, "Personnalisé", "Custom")] {
                 ui.selectable_value(&mut mode, m, lang.pick(fr, en));
@@ -1698,7 +1713,7 @@ impl App {
             if !hidden.is_empty() {
                 ui.separator();
                 let names: Vec<&str> = hidden.iter().map(|k| table::col_name(k, lang)).collect();
-                ui.label(RichText::new(format!("{} {}", lang.pick("Colonnes vides masquées :", "Empty columns hidden:"), names.join(", "))).color(GREY).small());
+                ui.label(RichText::new(format!("{} {}", lang.pick("Colonnes vides masquées :", "Empty columns hidden:"), names.join(", "))).color(grey()).small());
                 if ui.small_button(lang.pick("tout afficher", "show all")).clicked() {
                     self.prefs.hide_empty = false;
                     self.prefs.save();
@@ -1718,7 +1733,7 @@ impl App {
         let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id) };
         if dev.table.is_empty() {
             ui.add_space(20.0);
-            ui.label(RichText::new(self.t("Table vide. Utilise « ➕ Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “➕ Add rows”: manual entry, CSV import, device read or template.")).color(GREY));
+            ui.label(RichText::new(self.t("Table vide. Utilise « ➕ Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “➕ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
         }
         let tout = table::table_ui(ui, &mut dev, &opts);
         let remove = tout.remove;
@@ -1793,27 +1808,27 @@ impl App {
             ui.horizontal(|ui| {
                 ui.strong(tr("Réglages de communication utilisés", "Communication settings in use"));
                 if bad > 0 {
-                    ui.label(RichText::new(format!("✘ {bad} {}", tr("à corriger", "to fix"))).color(RED).strong());
+                    ui.label(RichText::new(format!("✘ {bad} {}", tr("à corriger", "to fix"))).color(red()).strong());
                 } else if warn > 0 {
-                    ui.label(RichText::new(format!("⚠ {warn} {}", tr("à vérifier", "to check"))).color(ORANGE).strong());
+                    ui.label(RichText::new(format!("⚠ {warn} {}", tr("à vérifier", "to check"))).color(orange()).strong());
                 } else {
-                    ui.label(RichText::new(tr("✔ cohérents", "✔ consistent")).color(GREEN).strong());
+                    ui.label(RichText::new(tr("✔ cohérents", "✔ consistent")).color(green()).strong());
                 }
             });
             egui::Grid::new(("cfg", id)).num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
                 for c in &checks {
                     let (icon, color) = match c.level {
-                        Level::Ok => ("✔", GREEN),
-                        Level::Info => ("ℹ", Color32::from_rgb(110, 160, 220)),
-                        Level::Warn => ("⚠", ORANGE),
-                        Level::Bad => ("✘", RED),
+                        Level::Ok => ("✔", green()),
+                        Level::Info => ("ℹ", style::pal().info),
+                        Level::Warn => ("⚠", orange()),
+                        Level::Bad => ("✘", red()),
                     };
                     ui.label(RichText::new(icon).color(color).strong());
                     ui.label(&c.label);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(&c.value).strong());
                         if !c.note.is_empty() {
-                            ui.label(RichText::new(&c.note).small().color(if c.level == Level::Ok { GREY } else { color }));
+                            ui.label(RichText::new(&c.note).small().color(if c.level == Level::Ok { grey() } else { color }));
                         }
                     });
                     ui.end_row();
@@ -1838,12 +1853,12 @@ impl App {
             egui::Grid::new(("diag", id)).num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
                 row(ui, tr("État", "Status"), RichText::new(format!("● {}", st.label())).color(st.color()).strong());
                 let Some(d) = d else {
-                    row(ui, tr("Mesures", "Measurements"), RichText::new(tr("lance « Vue en direct », « Lire une fois » ou « Vérifier tous »", "start “Live view”, “Read once” or “Check all”")).color(GREY));
+                    row(ui, tr("Mesures", "Measurements"), RichText::new(tr("lance « Vue en direct », « Lire une fois » ou « Vérifier tous »", "start “Live view”, “Read once” or “Check all”")).color(grey()));
                     return;
                 };
                 match (d.connect_ms, d.ping_ms) {
-                    (Some(ms), _) => row(ui, tr("Connexion", "Connection"), RichText::new(format!("{} {}", tr("établie en", "established in"), fmt_ms(ms))).color(GREEN)),
-                    (None, Some(ms)) => row(ui, tr("Dernier test", "Last test"), RichText::new(format!("{} {}", tr("réponse en", "answer in"), fmt_ms(ms))).color(GREEN)),
+                    (Some(ms), _) => row(ui, tr("Connexion", "Connection"), RichText::new(format!("{} {}", tr("établie en", "established in"), fmt_ms(ms))).color(green())),
+                    (None, Some(ms)) => row(ui, tr("Dernier test", "Last test"), RichText::new(format!("{} {}", tr("réponse en", "answer in"), fmt_ms(ms))).color(green())),
                     _ => {}
                 }
                 if d.n_avg > 0 {
@@ -1855,26 +1870,26 @@ impl App {
                     // Une exception Modbus prouve que l'appareil répond : ce n'est pas une panne de liaison.
                     let answered = d.ok + d.exceptions;
                     let rate = 100.0 * answered as f64 / d.requests as f64;
-                    let color = if rate >= 99.0 { GREEN } else if rate >= 90.0 { ORANGE } else { RED };
+                    let color = if rate >= 99.0 { green() } else if rate >= 90.0 { orange() } else { red() };
                     row(ui, tr("Réponses de l'appareil", "Device answers"), RichText::new(format!("{answered} {} {} {} ({rate:.1} %)", tr("sur", "of"), d.requests, tr("requêtes", "requests"))).color(color).strong());
                     if d.timeouts + d.other > 0 {
-                        row(ui, tr("Erreurs de liaison", "Link errors"), RichText::new(format!("{} {} · {} {}", d.timeouts, tr("délai(s) dépassé(s)", "timeout(s)"), d.other, tr("autre(s) (trame, CRC…)", "other (frame, CRC…)"))).color(RED));
+                        row(ui, tr("Erreurs de liaison", "Link errors"), RichText::new(format!("{} {} · {} {}", d.timeouts, tr("délai(s) dépassé(s)", "timeout(s)"), d.other, tr("autre(s) (trame, CRC…)", "other (frame, CRC…)"))).color(red()));
                     }
                     if d.exceptions > 0 {
-                        row(ui, tr("Adresses refusées", "Rejected addresses"), RichText::new(format!("{} {}", d.exceptions, tr("exception(s) Modbus : une ligne de la table est invalide pour cet appareil", "Modbus exception(s): a table row is invalid for this device"))).color(ORANGE));
+                        row(ui, tr("Adresses refusées", "Rejected addresses"), RichText::new(format!("{} {}", d.exceptions, tr("exception(s) Modbus : une ligne de la table est invalide pour cet appareil", "Modbus exception(s): a table row is invalid for this device"))).color(orange()));
                     }
                 }
                 if d.connects > 1 {
-                    row(ui, "Reconnexions", RichText::new(format!("{}", d.connects - 1)).color(ORANGE));
+                    row(ui, "Reconnexions", RichText::new(format!("{}", d.connects - 1)).color(orange()));
                 }
                 if d.conn_errors > 0 {
-                    row(ui, tr("Échecs de connexion", "Connection failures"), RichText::new(format!("{}", d.conn_errors)).color(RED));
+                    row(ui, tr("Échecs de connexion", "Connection failures"), RichText::new(format!("{}", d.conn_errors)).color(red()));
                 }
                 if let Some((e, t)) = &d.last_error {
-                    row(ui, tr("Dernière erreur", "Last error"), RichText::new(format!("{e} ({})", ago(t.elapsed().as_secs()))).color(RED));
+                    row(ui, tr("Dernière erreur", "Last error"), RichText::new(format!("{e} ({})", ago(t.elapsed().as_secs()))).color(red()));
                 }
                 if let Some(t) = rt.and_then(|r| r.last) {
-                    row(ui, tr("Dernière lecture", "Last read"), RichText::new(ago(t.elapsed().as_secs())).color(GREY));
+                    row(ui, tr("Dernière lecture", "Last read"), RichText::new(ago(t.elapsed().as_secs())).color(grey()));
                 }
             });
         });
@@ -1930,7 +1945,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(tr("Adresses esclaves à essayer :", "Slave addresses to try:"));
                         ui.add(egui::TextEdit::singleline(&mut self.net_units).desired_width(100.0));
-                        ui.label(RichText::new(tr("ex : 1  ou  1-10", "e.g. 1  or  1-10")).color(GREY));
+                        ui.label(RichText::new(tr("ex : 1  ou  1-10", "e.g. 1  or  1-10")).color(grey()));
                         ui.label(tr("Port :", "Port:"));
                         ui.add(egui::DragValue::new(&mut self.net_port).range(1..=65535));
                     });
@@ -1943,7 +1958,7 @@ impl App {
                         }
                     });
                     if self.serial_ports.is_empty() {
-                        ui.label(RichText::new(tr("Aucun port série détecté. Branche l'adaptateur (driver installé), puis actualise.", "No serial port detected. Plug in the adapter (driver installed), then refresh.")).color(RED));
+                        ui.label(RichText::new(tr("Aucun port série détecté. Branche l'adaptateur (driver installé), puis actualise.", "No serial port detected. Plug in the adapter (driver installed), then refresh.")).color(red()));
                     }
                     for (i, p) in self.serial_ports.iter().enumerate() {
                         ui.checkbox(&mut self.serial_sel[i], p);
@@ -1964,7 +1979,7 @@ impl App {
                         ui.label(tr("Adresses esclaves :", "Slave addresses:"));
                         ui.add(egui::TextEdit::singleline(&mut self.serial_units).desired_width(100.0));
                     });
-                    ui.label(RichText::new(tr("⚠ Plus il y a de combinaisons, plus c'est long : ne coche que ce que tu connais.", "⚠ The more combinations, the longer it takes: tick only what you know.")).color(GREY));
+                    ui.label(RichText::new(tr("⚠ Plus il y a de combinaisons, plus c'est long : ne coche que ce que tu connais.", "⚠ The more combinations, the longer it takes: tick only what you know.")).color(grey()));
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1991,7 +2006,7 @@ impl App {
                     ui.label(tr("Explorer les adresses 0 à :", "Explore addresses 0 to:"));
                     ui.add(egui::DragValue::new(&mut self.explore_max).range(1..=65536));
                 });
-                ui.label(RichText::new(tr("Les lignes ajoutées n'ont pas de valeur attendue : tu la renseignes ensuite.", "Added rows have no expected value: fill it in afterwards.")).color(GREY));
+                ui.label(RichText::new(tr("Les lignes ajoutées n'ont pas de valeur attendue : tu la renseignes ensuite.", "Added rows have no expected value: fill it in afterwards.")).color(grey()));
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.explore_busy, egui::Button::new(tr("Lancer l'exploration", "Start the exploration"))).clicked() {
                         self.start_explore(ctx, id);
@@ -2042,7 +2057,7 @@ impl App {
             let mut del = None;
             egui::Window::new(tr("Modèles de table", "Table templates")).open(&mut open).show(ctx, |ui| {
                 if self.project.templates.is_empty() {
-                    ui.label(RichText::new(tr("Aucun modèle. Depuis un appareil : ➕ Ajouter des lignes > Enregistrer cette table comme modèle.", "No template. From a device: ➕ Add rows > Save this table as a template.")).color(GREY));
+                    ui.label(RichText::new(tr("Aucun modèle. Depuis un appareil : ➕ Ajouter des lignes > Enregistrer cette table comme modèle.", "No template. From a device: ➕ Add rows > Save this table as a template.")).color(grey()));
                 }
                 for (i, t) in self.project.templates.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -2125,7 +2140,7 @@ impl App {
         ui.add(egui::TextEdit::multiline(&mut self.hex).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).hint_text("01 03 04 42 F6 E9 79 ..."));
         match parse_hex(&self.hex).and_then(|b| parse_frame(&b)) {
             Err(e) => {
-                ui.label(RichText::new(format!("✘ {e}")).color(RED));
+                ui.label(RichText::new(format!("✘ {e}")).color(red()));
             }
             Ok(f) => {
                 ui.horizontal_wrapped(|ui| {
@@ -2137,13 +2152,13 @@ impl App {
                         ui.label(format!("{} 0x{c:02X}", tr("fonction", "function")));
                     }
                     if let Some(ok) = f.crc_ok {
-                        ui.label(RichText::new(if ok { "CRC valide" } else { "CRC INVALIDE" }).color(if ok { GREEN } else { RED }));
+                        ui.label(RichText::new(if ok { "CRC valide" } else { "CRC INVALIDE" }).color(if ok { green() } else { red() }));
                     }
                 });
                 match f.payload {
                     Payload::Registers(regs) => decode_panel(ui, "hex", &regs, &mut self.hex_dec),
                     Payload::Exception(c) => {
-                        ui.label(RichText::new(format!("{} 0x{c:02X} : {}", tr("Réponse d'exception", "Exception response"), regbee::protocol::exception_name(c))).color(RED));
+                        ui.label(RichText::new(format!("{} 0x{c:02X} : {}", tr("Réponse d'exception", "Exception response"), regbee::protocol::exception_name(c))).color(red()));
                     }
                     Payload::Bits(b) => {
                         ui.monospace(b.iter().map(|&x| if x { '1' } else { '0' }).collect::<String>());
@@ -2268,7 +2283,7 @@ fn decode_panel(ui: &mut egui::Ui, id: &str, regs: &[u16], st: &mut DecodeSettin
     });
     match &value {
         Err(e) => {
-            ui.label(RichText::new(format!("✘ {e}")).color(RED));
+            ui.label(RichText::new(format!("✘ {e}")).color(red()));
         }
         Ok(v) => {
             let shown = v.as_f64().map(|x| Value::Num(x * st.scale + st.offset)).unwrap_or_else(|| v.clone());
@@ -2278,9 +2293,9 @@ fn decode_panel(ui: &mut egui::Ui, id: &str, regs: &[u16], st: &mut DecodeSettin
                 if !st.expected.trim().is_empty() {
                     let ver = compare(v, &st.expected, st.tolerance, st.scale, st.offset);
                     if ver.is_ok() {
-                        ui.label(RichText::new(tr("✔ identique à la valeur attendue", "✔ identical to the expected value")).color(GREEN).strong());
+                        ui.label(RichText::new(tr("✔ identique à la valeur attendue", "✔ identical to the expected value")).color(green()).strong());
                     } else {
-                        ui.label(RichText::new(format!("✘ {}", ver.message())).color(RED).strong());
+                        ui.label(RichText::new(format!("✘ {}", ver.message())).color(red()).strong());
                     }
                 }
             });
@@ -2301,7 +2316,7 @@ fn decode_panel(ui: &mut egui::Ui, id: &str, regs: &[u16], st: &mut DecodeSettin
                             let hit = !st.expected.trim().is_empty() && compare(&v, &st.expected, st.tolerance, st.scale, st.offset).is_ok();
                             let shown = v.as_f64().map(|x| Value::Num(x * st.scale + st.offset)).unwrap_or(v);
                             let t = RichText::new(shown.to_string()).monospace();
-                            ui.label(if hit { t.color(Color32::WHITE).background_color(GREEN) } else { t });
+                            ui.label(if hit { t.color(Color32::WHITE).background_color(green()) } else { t });
                         }
                         Err(_) => {
                             ui.label("—");
@@ -2318,6 +2333,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         regbee::prefs::set_lang(self.prefs.lang);
         let ctx = ui.ctx().clone();
+        style::sync(&ctx);
         self.poll();
         if let Some(id) = self.refresh_after_write.take() {
             if !self.live.as_ref().is_some_and(|l| !l.once) {
@@ -2336,7 +2352,7 @@ impl eframe::App for App {
                 }
                 if let Some(l) = self.live.as_ref().filter(|l| !l.once) {
                     let name = self.project.device(l.dev).map(|d| d.name.clone()).unwrap_or_default();
-                    ui.label(RichText::new(format!("{} : {name}", self.t(tr("● EN DIRECT", "● LIVE"), "● LIVE"))).color(GREEN).strong());
+                    ui.label(RichText::new(format!("{} : {name}", self.t(tr("● EN DIRECT", "● LIVE"), "● LIVE"))).color(green()).strong());
                 }
                 ui.label(&self.status);
             });
@@ -2354,11 +2370,16 @@ impl eframe::App for App {
 fn main() -> eframe::Result<()> {
     let start_host = std::env::args().nth(1);
     let prefs = Prefs::load();
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_title("Regbee"), ..Default::default() };
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_title("Regbee");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon/regbee-icon-128.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "Regbee",
         options,
         Box::new(move |cc| {
+            style::install(&cc.egui_ctx);
             let app = App::new(start_host, prefs);
             app.apply_theme(&cc.egui_ctx);
             Ok(Box::new(app))

@@ -3,9 +3,16 @@
 use eframe::egui::{self, Color32, RichText};
 use regbee::prefs::Lang;
 
-const GREY: Color32 = Color32::from_rgb(130, 130, 130);
-const ORANGE: Color32 = Color32::from_rgb(225, 150, 30);
-const RED: Color32 = Color32::from_rgb(210, 55, 55);
+fn red() -> Color32 {
+    crate::style::bad()
+}
+fn orange() -> Color32 {
+    crate::style::warn()
+}
+fn grey() -> Color32 {
+    crate::style::mute()
+}
+
 
 /// Un bloc de contenu. Les textes sont donnés en (français, anglais).
 enum B {
@@ -390,7 +397,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, st: &mut HelpState, keys: &[(String, 
             ui.add_space(4.0);
             egui::ScrollArea::vertical().id_salt("help_toc").max_height(440.0).show(ui, |ui| {
                 if visible.is_empty() {
-                    ui.label(RichText::new(pick(lang, ("Aucune rubrique ne correspond.", "No topic matches."))).color(GREY));
+                    ui.label(RichText::new(pick(lang, ("Aucune rubrique ne correspond.", "No topic matches."))).color(grey()));
                 }
                 for &i in &visible {
                     let title = pick(lang, SECTIONS[i].title);
@@ -448,8 +455,8 @@ fn render(ui: &mut egui::Ui, lang: Lang, b: &B, keys: &[(String, String)]) {
         }
         B::Warn(a, e) => {
             ui.add_space(4.0);
-            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(210, 55, 55, 40)).stroke(egui::Stroke::new(1.0, RED)).corner_radius(4.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ui.label(RichText::new(format!("⚠ {}", pick(lang, (a, e)))).color(ORANGE).strong());
+            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(210, 55, 55, 40)).stroke(egui::Stroke::new(1.0, red())).corner_radius(4.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                ui.label(RichText::new(format!("⚠ {}", pick(lang, (a, e)))).color(orange()).strong());
             });
             ui.add_space(4.0);
         }
