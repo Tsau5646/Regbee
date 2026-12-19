@@ -39,4 +39,4 @@ jobs:
           files: |
             regbee-*.tar.gz
             regbee-*.zip
-          generate_release_notes: true
+          generate_release_notes: false
