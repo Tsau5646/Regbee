@@ -515,11 +515,13 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
 
 /// Export CSV d'une table (point-virgule, lisible dans Excel en français).
 pub fn export_csv(rows: &[Check]) -> String {
-    let mut s = String::from("nom;zone;adresse;type;ordre;echelle;decalage;groupe;unite\n");
+    let mut s = String::from("nom;zone;adresse;type;ordre;echelle;decalage;groupe;unite;nombre\n");
     for c in rows {
         let ty = serde_json::to_value(c.format).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
         let or = serde_json::to_value(c.order).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        s.push_str(&format!("{};{};{};{};{};{};{};{};{}\n", c.name.replace(';', ","), c.zone, c.address, ty, or, c.scale, c.offset, c.group.replace(';', ","), c.unit.replace(';', ",")));
+        // `nombre` : nombre de registres (indispensable pour ascii/hex, vide sinon).
+        let count = c.count.map(|n| n.to_string()).unwrap_or_default();
+        s.push_str(&format!("{};{};{};{};{};{};{};{};{};{count}\n", c.name.replace(';', ","), c.zone, c.address, ty, or, c.scale, c.offset, c.group.replace(';', ","), c.unit.replace(';', ",")));
     }
     s
 }
@@ -598,6 +600,15 @@ mod tests {
         let rows = import_csv("Nom;Adresse;Type;Ordre;Groupe\nV;5;float32;cdab;Mesures\n").unwrap();
         let back = import_csv(&export_csv(&rows)).unwrap();
         assert_eq!((back[0].address, back[0].format, back[0].order, back[0].group.as_str()), (5, DataFormat::F32, ByteOrder::Cdab, "Mesures"));
+    }
+
+    #[test]
+    fn csv_roundtrip_keeps_count() {
+        // ascii/hex : sans `count`, la ligne réimportée ne peut plus être lue
+        let rows = import_csv("Nom;Adresse;Type;Nombre\nN° de série;10;ascii;8\nBrut;20;hex;3\nT;30;uint16;\n").unwrap();
+        let back = import_csv(&export_csv(&rows)).unwrap();
+        assert_eq!(back.iter().map(|c| c.count).collect::<Vec<_>>(), vec![Some(8), Some(3), None]);
+        assert_eq!(back[0].register_count(), Ok(8));
     }
 
     #[test]

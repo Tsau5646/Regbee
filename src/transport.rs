@@ -56,12 +56,42 @@ pub fn resolve(addr: &str) -> Result<SocketAddr> {
 }
 
 pub fn open_tcp_client(addr: SocketAddr, framing: Framing, unit: u8, timeout: Duration) -> Result<Client> {
-    let stream = tcp_connect(addr, timeout)?;
+    let link = TcpLink::connect(addr, timeout)?;
     let t: Box<dyn Transport> = match framing {
-        Framing::Tcp => Box::new(TcpTransport { stream, tid: 0 }),
-        Framing::RtuOverTcp => Box::new(RtuTransport { io: RtuIo::Tcp(stream) }),
+        Framing::Tcp => Box::new(TcpTransport { link, tid: 0 }),
+        Framing::RtuOverTcp => Box::new(RtuTransport { io: RtuIo::Tcp(link) }),
     };
     Ok(Client::new(t, unit))
+}
+
+/// Connexion TCP qui se rouvre d'elle-même après une erreur.
+///
+/// Après un délai dépassé ou une trame illisible, des octets en retard (la réponse tardive de
+/// l'appareil, la fin d'une trame tronquée…) peuvent encore arriver sur la socket : les lire comme
+/// réponse à la requête suivante décalerait toutes les lectures. On abandonne donc la socket et on
+/// en ouvre une neuve à la requête suivante ; les octets en retard partent avec l'ancienne.
+pub struct TcpLink {
+    addr: SocketAddr,
+    timeout: Duration,
+    stream: Option<TcpStream>,
+}
+
+impl TcpLink {
+    pub fn connect(addr: SocketAddr, timeout: Duration) -> Result<Self> {
+        Ok(Self { addr, timeout, stream: Some(tcp_connect(addr, timeout)?) })
+    }
+
+    /// Exécute un échange ; en cas d'erreur, la socket est abandonnée (reconnexion au prochain appel).
+    fn exchange<T>(&mut self, f: impl FnOnce(&mut TcpStream) -> Result<T>) -> Result<T> {
+        if self.stream.is_none() {
+            self.stream = Some(tcp_connect(self.addr, self.timeout)?);
+        }
+        let r = f(self.stream.as_mut().expect("socket ouverte juste au-dessus"));
+        if r.is_err() {
+            self.stream = None;
+        }
+        r
+    }
 }
 
 pub fn open_serial_client(
@@ -89,68 +119,55 @@ pub fn open_serial_client(
 // ---------------------------------------------------------------- Modbus TCP
 
 pub struct TcpTransport {
-    stream: TcpStream,
+    link: TcpLink,
     tid: u16,
 }
 
-impl Transport for TcpTransport {
-    fn request(&mut self, unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
-        self.tid = self.tid.wrapping_add(1);
-        let len = (pdu.len() + 1) as u16;
-        let mut frame = Vec::with_capacity(7 + pdu.len());
-        frame.extend_from_slice(&self.tid.to_be_bytes());
-        frame.extend_from_slice(&[0, 0]);
-        frame.extend_from_slice(&len.to_be_bytes());
-        frame.push(unit);
-        frame.extend_from_slice(pdu);
-        self.stream.write_all(&frame)?;
+/// Réponses d'autres transactions (en retard) que l'on accepte d'écarter avant d'abandonner.
+const MAX_STALE_FRAMES: usize = 16;
 
+fn tcp_exchange(stream: &mut TcpStream, tid: u16, frame: &[u8]) -> Result<Vec<u8>> {
+    stream.write_all(frame)?;
+    for _ in 0..=MAX_STALE_FRAMES {
         let mut hdr = [0u8; 7];
-        self.stream.read_exact(&mut hdr)?;
+        stream.read_exact(&mut hdr)?;
         let rtid = u16::from_be_bytes([hdr[0], hdr[1]]);
         let proto = u16::from_be_bytes([hdr[2], hdr[3]]);
         let rlen = u16::from_be_bytes([hdr[4], hdr[5]]) as usize;
         if proto != 0 || !(2..=254).contains(&rlen) {
             return Err(Error::Protocol("en-tête MBAP invalide".into()));
         }
-        if rtid != self.tid {
-            return Err(Error::Protocol("identifiant de transaction inattendu".into()));
-        }
+        // Le corps est toujours lu, même pour une réponse à écarter : le flux reste aligné sur les trames.
         let mut body = vec![0u8; rlen - 1];
-        self.stream.read_exact(&mut body)?;
-        Ok(body)
+        stream.read_exact(&mut body)?;
+        if rtid == tid {
+            return Ok(body);
+        }
+        // Réponse tardive à une requête précédente : on l'écarte et on attend la nôtre.
+    }
+    Err(Error::Protocol("identifiant de transaction inattendu".into()))
+}
+
+impl Transport for TcpTransport {
+    fn request(&mut self, unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
+        self.tid = self.tid.wrapping_add(1);
+        let tid = self.tid;
+        let len = (pdu.len() + 1) as u16;
+        let mut frame = Vec::with_capacity(7 + pdu.len());
+        frame.extend_from_slice(&tid.to_be_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(&len.to_be_bytes());
+        frame.push(unit);
+        frame.extend_from_slice(pdu);
+        self.link.exchange(|s| tcp_exchange(s, tid, &frame))
     }
 }
 
 // ------------------------------------------------------------------------ RTU
 
 pub enum RtuIo {
-    Tcp(TcpStream),
+    Tcp(TcpLink),
     Serial(Box<dyn serialport::SerialPort>),
-}
-
-impl Read for RtuIo {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            RtuIo::Tcp(s) => s.read(buf),
-            RtuIo::Serial(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for RtuIo {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            RtuIo::Tcp(s) => s.write(buf),
-            RtuIo::Serial(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            RtuIo::Tcp(s) => s.flush(),
-            RtuIo::Serial(s) => s.flush(),
-        }
-    }
 }
 
 pub struct RtuTransport {
@@ -212,22 +229,33 @@ pub fn crc_ok(frame: &[u8]) -> bool {
     n >= 4 && crc16(&frame[..n - 2]).to_le_bytes() == [frame[n - 2], frame[n - 1]]
 }
 
+/// Envoie une trame RTU et lit la réponse (PDU sans adresse ni CRC).
+fn rtu_exchange(io: &mut (impl Read + Write), unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
+    let mut frame = Vec::with_capacity(pdu.len() + 3);
+    frame.push(unit);
+    frame.extend_from_slice(pdu);
+    frame.extend_from_slice(&crc16(&frame).to_le_bytes());
+    io.write_all(&frame)?;
+    io.flush()?;
+
+    let resp = read_rtu_frame(io)?;
+    if resp[0] != unit {
+        return Err(Error::Protocol(format!("réponse de l'esclave {} (attendu {unit})", resp[0])));
+    }
+    Ok(resp[1..resp.len() - 2].to_vec())
+}
+
 impl Transport for RtuTransport {
     fn request(&mut self, unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
-        if let RtuIo::Serial(s) = &mut self.io {
-            let _ = s.clear(serialport::ClearBuffer::Input);
+        match &mut self.io {
+            RtuIo::Serial(s) => {
+                // Octets en retard (réponse tardive, bruit) : on les jette avant d'envoyer.
+                let _ = s.clear(serialport::ClearBuffer::Input);
+                rtu_exchange(s, unit, pdu)
+            }
+            // Sans identifiant de transaction, une réponse tardive serait prise pour la suivante :
+            // la connexion est rouverte après toute erreur (voir `TcpLink`).
+            RtuIo::Tcp(link) => link.exchange(|s| rtu_exchange(s, unit, pdu)),
         }
-        let mut frame = Vec::with_capacity(pdu.len() + 3);
-        frame.push(unit);
-        frame.extend_from_slice(pdu);
-        frame.extend_from_slice(&crc16(&frame).to_le_bytes());
-        self.io.write_all(&frame)?;
-        self.io.flush()?;
-
-        let resp = read_rtu_frame(&mut self.io)?;
-        if resp[0] != unit {
-            return Err(Error::Protocol(format!("réponse de l'esclave {} (attendu {unit})", resp[0])));
-        }
-        Ok(resp[1..resp.len() - 2].to_vec())
     }
 }
