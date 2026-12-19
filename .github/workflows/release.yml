@@ -1,5 +1,7 @@
 name: Release
 
+run-name: "Release · ${{ github.ref_name }}"
+
 # Publie des exécutables pour macOS, Windows et Linux quand on pousse un tag « v0.1.0 », « v1.2.3 », etc.
 on:
   push:
