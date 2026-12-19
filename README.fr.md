@@ -42,6 +42,14 @@ cargo build --release                    # ligne de commande : target/release/re
 cargo build --release --features gui     # + fenêtre : target/release/regbee-gui
 ```
 
+### Pour les équipes IT
+
+Regbee est un logiciel libre (GPL-3.0-or-later) et les exécutables **ne sont pas encore signés**. Si vos postes n'exécutent que des logiciels approuvés :
+
+- Chaque release contient un fichier `SHA256SUMS` avec les empreintes des exécutables et des archives. Calcule l'empreinte d'un fichier avec `shasum -a 256 <fichier>` (macOS/Linux) ou `Get-FileHash <fichier>` (Windows PowerShell) et compare-la à la ligne correspondante.
+- Tu peux aussi relire le code et le compiler toi-même (`cargo build --release --features gui`, Rust stable), puis signer le résultat avec ton propre certificat interne.
+- Pas de télémétrie ni de vérification de mise à jour : Regbee ne parle qu'aux appareils et ports série que tu lui indiques. L'exploration est en lecture seule (voir [Sécurité](#sécurité)).
+
 ## S'entraîner sans matériel
 
 ```bash

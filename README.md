@@ -42,6 +42,14 @@ cargo build --release                    # command line: target/release/regbee
 cargo build --release --features gui     # + window: target/release/regbee-gui
 ```
 
+### For IT teams
+
+Regbee is free software (GPL-3.0-or-later) and the binaries are **not code-signed yet**. If your workstations only run approved software:
+
+- Every release ships a `SHA256SUMS` file with the hashes of the executables and archives. Compute the hash of a file with `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash <file>` (Windows PowerShell) and compare it with the matching line.
+- You can also review the source and build it yourself (`cargo build --release --features gui`, stable Rust), then sign the result with your own internal certificate.
+- No telemetry and no update check: Regbee only talks to the devices and serial ports you point it at. Exploring is read-only (see [Safety](#safety)).
+
 ## Practise without hardware
 
 ```bash

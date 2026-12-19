@@ -34,9 +34,34 @@ jobs:
           mkdir "$d"
           cp "target/release/regbee${{ matrix.ext }}" "target/release/regbee-gui${{ matrix.ext }}" README.md README.fr.md LICENSE "$d/" 2>/dev/null || cp "target/release/regbee${{ matrix.ext }}" "target/release/regbee-gui${{ matrix.ext }}" README.md README.fr.md "$d/"
           if [ "${{ matrix.os }}" = "windows-latest" ]; then 7z a "$d.zip" "$d"; else tar czf "$d.tar.gz" "$d"; fi
+          # Empreintes SHA-256 des exécutables (pour les équipes IT) et de l'archive
+          if command -v sha256sum >/dev/null; then H="sha256sum"; else H="shasum -a 256"; fi
+          $H "$d/regbee${{ matrix.ext }}" "$d/regbee-gui${{ matrix.ext }}" > "$d.sha256"
+          $H "$d".tar.gz "$d".zip 2>/dev/null >> "$d.sha256" || true
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             regbee-*.tar.gz
             regbee-*.zip
           generate_release_notes: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sha256-${{ matrix.name }}
+          path: regbee-*.sha256
+
+  checksums:
+    name: SHA256SUMS
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sha256-*
+          merge-multiple: true
+      - name: Merge and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat regbee-*.sha256 | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
