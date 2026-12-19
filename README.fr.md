@@ -20,6 +20,15 @@ Explorer un appareil Modbus inconnu, c'est souvent jongler entre un vieil outil 
 
 ## Installation
 
+**macOS avec [Homebrew](https://brew.sh)** (aucun avertissement Gatekeeper : Regbee est compilé sur ta machine, ce qui prend quelques minutes) :
+
+```bash
+brew tap Tsau5646/regbee
+brew install Tsau5646/regbee/regbee
+```
+
+**Sinon**, télécharge un exécutable déjà compilé :
+
 1. **Télécharge** l'exécutable de ton système sur la [page Releases](https://github.com/Tsau5646/Regbee/releases) et décompresse-le. Il contient `regbee` (ligne de commande) et `regbee-gui` (fenêtre).
 2. **Premier lancement**, car les exécutables ne sont pas encore signés :
    - **macOS** : clic droit › Ouvrir. Ou, dans un terminal : `xattr -dr com.apple.quarantine regbee-gui regbee`.
