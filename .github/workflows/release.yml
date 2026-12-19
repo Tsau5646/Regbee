@@ -65,3 +65,14 @@ jobs:
           cat regbee-*.sha256 | sort -k2 > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@v4
+      - name: Title and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=".github/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$f" ]; then
+            gh release edit "$GITHUB_REF_NAME" --title "Regbee ${GITHUB_REF_NAME#v}" --notes-file "$f" --repo "$GITHUB_REPOSITORY"
+          else
+            echo "::warning::Pas de $f : la release n'a pas de description."
+          fi
