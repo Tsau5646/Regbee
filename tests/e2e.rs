@@ -9,7 +9,7 @@ fn run(framing: Framing) {
     let addr = spawn(SimConfig { bind: "127.0.0.1:0".into(), unit: 7, framing }).unwrap();
     let t = Duration::from_millis(300);
 
-    // Scan : doit trouver l'unit 7 seulement.
+    // Scan: must find unit 7 only.
     let IpAddr::V4(ip) = addr.ip() else { panic!() };
     let opt = TcpScanOptions { port: addr.port(), units: parse_u8_list("1-10").unwrap(), framing, timeout: t, threads: 2 };
     let found = scan_tcp(vec![ip], &opt, &|_| {});
@@ -17,9 +17,9 @@ fn run(framing: Framing) {
     assert_eq!(found[0].unit, 7);
     assert_eq!(found[0].device_id.as_ref().unwrap()[1].value, "SIM-001");
 
-    // Probe : table connue du simulateur.
+    // Probe: table known from the simulator.
     let mut c = open_tcp_client(SocketAddr::from(addr), framing, 7, t).unwrap();
-    let o = ProbeOptions { max_address: 1000, delay: Duration::ZERO, zones: Zone::ALL.to_vec(), allow_write: true, granularity: 1 };
+    let o = ProbeOptions { max_address: 1000, delay: Duration::ZERO, zones: Zone::ALL.to_vec(), allow_write: true, granularity: 1, ..Default::default() };
     let r = probe(&mut c, "test", &o, &mut |_| {});
     let z = |n: &str| r.zones.iter().find(|z| z.zone == n).unwrap();
     let spans = |n: &str| z(n).ranges.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>();
@@ -45,15 +45,15 @@ fn address_base() {
     let addr = spawn(SimConfig { bind: "127.0.0.1:0".into(), unit: 1, framing: Framing::Tcp }).unwrap();
     let t = Duration::from_millis(300);
     let mut c = open_tcp_client(SocketAddr::from(addr), Framing::Tcp, 1, t).unwrap();
-    // base 0 : adresse 5 = registre 5 sur le fil = 50 (simulateur : valeur = adresse x 10)
+    // base 0: address 5 = register 5 on the wire = 50 (simulator: value = address x 10)
     assert_eq!(c.read_regs(FC_READ_HOLDING, 5, 1).unwrap(), vec![50]);
-    // base 1 : l'adresse 6 du manuel est l'adresse 5 sur le fil
+    // base 1: address 6 of the manual is address 5 on the wire
     c.address_base = 1;
     assert_eq!(c.read_regs(FC_READ_HOLDING, 6, 1).unwrap(), vec![50]);
-    // base 1 : l'adresse 0 n'existe pas
+    // base 1: address 0 does not exist
     assert!(c.read_regs(FC_READ_HOLDING, 0, 1).is_err());
-    // exploration : les adresses affichées sont décalées de 1 (0..=49 sur le fil devient 1..=50)
-    let o = ProbeOptions { max_address: 300, delay: Duration::ZERO, zones: vec![Zone::HoldingRegisters], allow_write: false, granularity: 1 };
+    // exploration: displayed addresses are shifted by 1 (0..=49 on the wire becomes 1..=50)
+    let o = ProbeOptions { max_address: 300, delay: Duration::ZERO, zones: vec![Zone::HoldingRegisters], allow_write: false, granularity: 1, ..Default::default() };
     let r = probe(&mut c, "t", &o, &mut |_| {});
     let spans: Vec<_> = r.zones[0].ranges.iter().map(|r| (r.start, r.end)).collect();
     assert_eq!(spans, vec![(1, 50), (201, 210)]);

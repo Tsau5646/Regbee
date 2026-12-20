@@ -20,22 +20,44 @@ Exploring an unknown Modbus device usually means juggling an old Windows-only to
 
 ## Install
 
-**macOS with [Homebrew](https://brew.sh)** (no Gatekeeper warning: it builds Regbee on your machine, which takes a few minutes):
+Download the file for your system from the [Releases page](https://github.com/Tsau5646/Regbee/releases):
+
+| System | File | How |
+|---|---|---|
+| **macOS** 11 or later, Apple silicon and Intel | `Regbee-…-macos-universal.dmg` | Open it and drag **Regbee** onto **Applications**. |
+| **Windows** 10 / 11, 64-bit | `Regbee-…-windows-x64-setup.exe` | Run it: Start menu entry, optional desktop icon, uninstall from Settings › Apps. No administrator rights needed. |
+| **Linux** Debian, Ubuntu, Mint… | `regbee_…_amd64.deb` | `sudo apt install ./regbee_…_amd64.deb`: Regbee appears in the applications menu. |
+| **Linux** other distributions | `Regbee-…-x86_64.AppImage` | Make it executable (`chmod +x Regbee-*.AppImage`), then open it. |
+
+The `.tar.gz` / `.zip` archives still hold the bare executables, `regbee-gui` (window) and `regbee` (command line), with nothing to install.
+
+### First launch
+
+Regbee is not signed with a paid Apple or Microsoft certificate yet, so the system asks for a confirmation once:
+
+- **macOS**: macOS first says it cannot verify Regbee. Close that message, open **System Settings › Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to Regbee, then confirm. (Up to macOS 14, right-click Regbee › Open also works.) In a terminal, `xattr -dr com.apple.quarantine /Applications/Regbee.app` does the same.
+  The first time Regbee reaches a device on your network, macOS asks to allow **local network** access: click **Allow**, otherwise TCP devices stay out of reach (to change it later: System Settings › Privacy & Security › Local Network).
+- **Windows**: SmartScreen shows “Windows protected your PC”: click **More info** › **Run anyway**.
+- **Linux**: for a serial port (USB RS-485 adapter), add yourself to the `dialout` group (`sudo usermod -aG dialout $USER`, then log out and back in). The window needs a graphics driver (Vulkan or OpenGL), present on any desktop.
+
+### Command-line tool
+
+The `regbee` command-line tool comes with the app:
+
+- **macOS**: `/Applications/Regbee.app/Contents/MacOS/regbee`. To type just `regbee`: `sudo mkdir -p /usr/local/bin && sudo ln -s /Applications/Regbee.app/Contents/MacOS/regbee /usr/local/bin/regbee`.
+- **Windows**: `regbee.exe`, in the installation folder (`%LOCALAPPDATA%\Programs\Regbee` by default).
+- **Linux** (.deb): `regbee` is already in the `PATH`.
+
+**macOS with [Homebrew](https://brew.sh)**, another way (no warning at first launch: Homebrew builds Regbee on your machine, which takes a few minutes):
 
 ```bash
 brew tap Tsau5646/regbee
 brew install Tsau5646/regbee/regbee
 ```
 
-**Otherwise**, download a ready-made binary:
+### From source
 
-1. **Download** the executable for your system from the [Releases page](https://github.com/Tsau5646/Regbee/releases) and unpack it. It contains `regbee` (command line) and `regbee-gui` (window).
-2. **First launch**, because the binaries are not signed yet:
-   - **macOS**: right-click › Open. Or, in a terminal: `xattr -dr com.apple.quarantine regbee-gui regbee`.
-   - **Windows**: SmartScreen shows “Windows protected your PC”: click “More info” › “Run anyway”.
-   - **Linux**: `chmod +x regbee regbee-gui`. The window needs `libxkbcommon-x11` and a graphics driver (OpenGL / Vulkan). For a serial port, add yourself to the `dialout` group (`sudo usermod -aG dialout $USER`, then log out and back in).
-
-To build from source instead (stable Rust):
+With stable Rust:
 
 ```bash
 cargo build --release                    # command line: target/release/regbee
@@ -44,18 +66,19 @@ cargo build --release --features gui     # + window: target/release/regbee-gui
 
 ### For IT teams
 
-Regbee is free software (GPL-3.0-or-later) and the binaries are **not code-signed yet**. If your workstations only run approved software:
+Regbee is free software (GPL-3.0-or-later). Its executables are **not signed with a commercial certificate yet** (on macOS, only an ad-hoc signature). If your workstations only run approved software:
 
-- Every release ships a `SHA256SUMS` file with the hashes of the executables and archives. Compute the hash of a file with `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash <file>` (Windows PowerShell) and compare it with the matching line.
+- Every release ships a `SHA256SUMS` file with the hashes of the executables, installers and archives. Compute the hash of a file with `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash <file>` (Windows PowerShell) and compare it with the matching line.
 - You can also review the source and build it yourself (`cargo build --release --features gui`, stable Rust), then sign the result with your own internal certificate.
 - No telemetry and no update check: Regbee only talks to the devices and serial ports you point it at. Exploring is read-only (see [Safety](#safety)).
 
 ## Practise without hardware
 
 ```bash
-./target/release/regbee sim              # simulated device on 127.0.0.1:5020, unit 1
-./target/release/regbee-gui              # then “+ Add”: Ethernet, 127.0.0.1, port 5020
+regbee sim              # simulated device on 127.0.0.1:5020, unit 1
 ```
+
+Then, in the Regbee window: **+ Add**, Modbus TCP, `127.0.0.1`, port `5020`. (Where to find `regbee`: see [Command-line tool](#command-line-tool).)
 
 ## The window
 
@@ -64,7 +87,7 @@ Regbee is free software (GPL-3.0-or-later) and the binaries are **not code-signe
 | Device cards with status lights (online / offline / found) | left side; **+ Add** (3-step wizard), **Scan** (network or serial) |
 | Exchange table: manual rows, CSV import, device read-out, templates | **+ Add rows** |
 | Single read or live view | **Read once** (`⌘R`) · **Live view** (`⌘L`) |
-| Validated settings + link status (quality over the last 20 requests) | “Link settings and status” card, **Modify** button |
+| Validated settings + link status (quality over the last 20 requests) | “Link settings and status” card, **Edit** button |
 | Every reading of the raw registers (16/32/64-bit, all byte orders, ASCII) | click a row's **Raw** value |
 | Formats: 8–64-bit integers, float32/64, ASCII, hex; 4 byte orders (`ABCD` `CDAB` `BADC` `DCBA`); scale / offset | Type, Size, Order, Scale columns |
 | Coloured groups, drag-and-drop rows, Simple / Expert / Custom modes | **Groups** menu, ⠿ handle, mode bar |
@@ -123,7 +146,7 @@ regbee decode "42 F6 E9 79" --format f32 --order abcd --expect 123.456 --toleran
 regbee verify plan.json --tcp 192.168.1.20 --unit 1
 ```
 
-`--address-base 1`: “manual-style” numbering (the first register is no. 1). If values look shifted by one, try the other choice. The command-line messages are in French for now.
+`--address-base 1`: “manual-style” numbering (the first register is no. 1). If values look shifted by one, try the other choice. The command-line messages follow the system language (English or French).
 
 ## Safety
 
@@ -135,7 +158,6 @@ regbee verify plan.json --tcp 192.168.1.20 --unit 1
 
 - Device profile / template library (energy meters, drives, HVAC controllers).
 - Live curves (sparklines) on watched registers.
-- Fully bilingual (EN / FR) command-line messages.
 - Signed / notarised macOS and Windows binaries.
 
 ## Contributing

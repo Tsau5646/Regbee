@@ -1,6 +1,7 @@
-//! regbee : découverte d'appareils Modbus et test de leur table de registres.
+//! Regbee: Modbus device discovery and register table testing.
 pub mod address;
 pub mod compare;
+pub mod conv;
 pub mod decode;
 pub mod prefs;
 pub mod probe;

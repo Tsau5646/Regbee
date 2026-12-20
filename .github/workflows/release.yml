@@ -2,77 +2,219 @@ name: Release
 
 run-name: "Release · ${{ github.ref_name }}"
 
-# Publie des exécutables pour macOS, Windows et Linux quand on pousse un tag « v0.1.0 », « v1.2.3 », etc.
+# Builds the installers and archives for macOS, Windows and Linux.
+# - Pushing a tag "vX.Y.Z" (the version in Cargo.toml) publishes them as a GitHub release.
+# - "Run workflow" (Actions tab) only builds them: download them from the run page to test them.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: linux-x86_64, os: ubuntu-latest, ext: "" }
-          - { name: macos-arm64, os: macos-latest, ext: "" }
-          - { name: macos-x86_64, os: macos-15-intel, ext: "" }
-          - { name: windows-x86_64, os: windows-latest, ext: ".exe" }
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - id: read
+        name: Read the version from Cargo.toml
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$v" ]; then echo "::error::No version in Cargo.toml"; exit 1; fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the version in Cargo.toml ($v)"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux (.deb, AppImage, archive)
+    needs: version
+    runs-on: ubuntu-latest
+    # Ubuntu 22.04 (glibc 2.35): the binaries also run on distributions older than the runner.
+    container: ubuntu:22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config dpkg-dev file desktop-file-utils
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --features gui
       - name: Archive
-        shell: bash
         run: |
-          d="regbee-${GITHUB_REF_NAME}-${{ matrix.name }}"
-          mkdir "$d"
-          cp "target/release/regbee${{ matrix.ext }}" "target/release/regbee-gui${{ matrix.ext }}" README.md README.fr.md LICENSE "$d/" 2>/dev/null || cp "target/release/regbee${{ matrix.ext }}" "target/release/regbee-gui${{ matrix.ext }}" README.md README.fr.md "$d/"
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then 7z a "$d.zip" "$d"; else tar czf "$d.tar.gz" "$d"; fi
-          # Empreintes SHA-256 des exécutables (pour les équipes IT) et de l'archive
-          if command -v sha256sum >/dev/null; then H="sha256sum"; else H="shasum -a 256"; fi
-          $H "$d/regbee${{ matrix.ext }}" "$d/regbee-gui${{ matrix.ext }}" > "$d.sha256"
-          $H "$d".tar.gz "$d".zip 2>/dev/null >> "$d.sha256" || true
-      - uses: softprops/action-gh-release@v2
+          d="regbee-v$VERSION-linux-x86_64"
+          mkdir -p "stage/$d" dist sums
+          cp target/release/regbee target/release/regbee-gui README.md README.fr.md LICENSE "stage/$d/"
+          tar -C stage -czf "dist/$d.tar.gz" "$d"
+          (cd stage && sha256sum "$d/regbee" "$d/regbee-gui") > sums/linux.sha256
+      - name: Debian package
+        run: |
+          cargo install cargo-deb --locked --version "^3"
+          cargo deb --no-build --output dist/
+      - name: AppImage
+        run: |
+          curl -fsSL --retry 3 -o /usr/local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /usr/local/bin/appimagetool
+          # No FUSE in a container: the tool unpacks itself instead
+          APPIMAGE_EXTRACT_AND_RUN=1 packaging/linux/make-appimage.sh
+      - name: Checksums
+        run: |
+          (cd dist && sha256sum -- *.deb *.AppImage *.tar.gz) >> sums/linux.sha256
+          cat sums/linux.sha256
+      - uses: actions/upload-artifact@v7
         with:
-          files: |
-            regbee-*.tar.gz
-            regbee-*.zip
-          generate_release_notes: false
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sha256-${{ matrix.name }}
-          path: regbee-*.sha256
+          name: regbee-linux
+          path: |
+            dist/
+            sums/
+          if-no-files-found: error
+          overwrite: true
 
-  checksums:
-    name: SHA256SUMS
-    needs: build
-    runs-on: ubuntu-latest
+  macos:
+    name: macOS (DMG, archives)
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          pattern: sha256-*
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (Apple silicon and Intel)
+        run: |
+          cargo build --release --features gui --target aarch64-apple-darwin
+          cargo build --release --features gui --target x86_64-apple-darwin
+      - name: Archives
+        run: |
+          mkdir -p stage dist sums
+          for pair in arm64:aarch64-apple-darwin x86_64:x86_64-apple-darwin; do
+            arch=${pair%%:*} triple=${pair#*:}
+            d="regbee-v$VERSION-macos-$arch"
+            mkdir "stage/$d"
+            cp "target/$triple/release/regbee" "target/$triple/release/regbee-gui" README.md README.fr.md LICENSE "stage/$d/"
+            tar -C stage -czf "dist/$d.tar.gz" "$d"
+            (cd stage && shasum -a 256 "$d/regbee" "$d/regbee-gui") >> sums/macos.sha256
+          done
+      - name: Disk image (universal app)
+        run: |
+          mkdir -p stage/universal
+          for b in regbee regbee-gui; do
+            lipo -create -output "stage/universal/$b" "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
+          done
+          packaging/macos/make-dmg.sh stage/universal/regbee-gui stage/universal/regbee dist
+          rm -rf dist/Regbee.app
+      - name: Checksums
+        run: |
+          (cd dist && shasum -a 256 -- *.dmg *.tar.gz) >> sums/macos.sha256
+          cat sums/macos.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: regbee-macos
+          path: |
+            dist/
+            sums/
+          if-no-files-found: error
+          overwrite: true
+
+  windows:
+    name: Windows (installer, archive)
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --features gui
+      - name: Archive
+        run: |
+          d="regbee-v$VERSION-windows-x86_64"
+          mkdir -p "stage/$d" dist sums
+          cp target/release/regbee.exe target/release/regbee-gui.exe README.md README.fr.md LICENSE "stage/$d/"
+          (cd stage && 7z a "../dist/$d.zip" "$d")
+          (cd stage && sha256sum "$d/regbee.exe" "$d/regbee-gui.exe") > sums/windows.sha256
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" |
+            Sort-Object { $_.VersionInfo.FileMajorPart }, { $_.VersionInfo.FileMinorPart } -Descending |
+            Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          Set-Content -Path packaging\windows\version.iss -Value "#define AppVersion `"$env:VERSION`"" -Encoding ascii
+          & $iscc.FullName packaging\windows\regbee.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+      - name: Checksums
+        run: |
+          (cd dist && sha256sum -- *.exe *.zip) >> sums/windows.sha256
+          cat sums/windows.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: regbee-windows
+          path: |
+            dist/
+            sums/
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    name: Checksums and release
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: regbee-*
+          path: out
           merge-multiple: true
-      - name: Merge and publish
+      - name: SHA256SUMS
+        run: |
+          sort -k2 out/sums/*.sha256 > out/dist/SHA256SUMS
+          cat out/dist/SHA256SUMS
+          ls -l out/dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SHA256SUMS
+          path: out/dist/SHA256SUMS
+          overwrite: true
+      - name: Publish
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          cat regbee-*.sha256 | sort -k2 > SHA256SUMS
-          cat SHA256SUMS
-          gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
-      - uses: actions/checkout@v4
-      - name: Title and notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          f=".github/release-notes/${GITHUB_REF_NAME}.md"
-          if [ -f "$f" ]; then
-            gh release edit "$GITHUB_REF_NAME" --title "Regbee ${GITHUB_REF_NAME#v}" --notes-file "$f" --repo "$GITHUB_REPOSITORY"
+          tag="$GITHUB_REF_NAME"
+          notes=".github/release-notes/$tag.md"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/dist/* --clobber
           else
-            echo "::warning::Pas de $f : la release n'a pas de description."
+            gh release create "$tag" out/dist/* --verify-tag --title "Regbee ${tag#v}" --notes ""
+          fi
+          if [ -f "$notes" ]; then
+            gh release edit "$tag" --title "Regbee ${tag#v}" --notes-file "$notes"
+          else
+            echo "::warning::No $notes: the release has no description."
           fi

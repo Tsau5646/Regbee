@@ -1,6 +1,6 @@
-//! Inventaire d'appareils : liste, tables d'échange, modèles, import CSV, sauvegarde.
+//! Device inventory: list, exchange tables, templates, CSV import, saving.
 
-use crate::prefs::tr;
+use crate::prefs::{colon, tr};
 use crate::decode::{ByteOrder, DataFormat};
 use crate::protocol::{Client, Error, FC_READ_HOLDING};
 use crate::scan::Found;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Version courante du format de fichier projet.
+/// Current version of the project file format.
 pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,23 +45,36 @@ pub struct Conn {
     pub serial: String,
     pub baud: u32,
     pub parity: ParityArg,
+    /// Data bits (8 in Modbus RTU; 7 for a few non-standard devices).
+    #[serde(default = "eight")]
+    pub data_bits: u8,
+    /// Stop bits (1 or 2; the standard calls for 8N2 when there is no parity).
+    #[serde(default = "one")]
+    pub stop_bits: u8,
     pub unit: u8,
     pub timeout_ms: u64,
-    /// 0 = adresses sur le fil (défaut) ; 1 = numérotation du manuel, premier registre = n° 1.
+    /// 0 = wire addresses (default); 1 = manual numbering, first register = no. 1.
     #[serde(default)]
     pub address_base: u8,
 }
 
 impl Default for Conn {
     fn default() -> Self {
-        Self { link: Link::Tcp, host: "192.168.1.10".into(), port: 502, serial: String::new(), baud: 9600, parity: ParityArg::None, unit: 1, timeout_ms: 1000, address_base: 0 }
+        Self { link: Link::Tcp, host: "192.168.1.10".into(), port: 502, serial: String::new(), baud: 9600, parity: ParityArg::None, data_bits: 8, stop_bits: 1, unit: 1, timeout_ms: 1000, address_base: 0 }
     }
+}
+
+fn eight() -> u8 {
+    8
+}
+fn one() -> u8 {
+    1
 }
 
 impl Conn {
     pub fn connect(&self) -> Result<Client, String> {
-        // Les adresses des tables sont toujours des adresses sur le fil (premier registre = 0).
-        // `address_base` (0 ou 1) ne sert qu'à saisir et afficher les adresses dans l'interface.
+        // Table addresses are always wire addresses (first register = 0).
+        // `address_base` (0 or 1) only affects how addresses are typed and shown in the UI.
         self.connect_raw()
     }
 
@@ -71,9 +84,9 @@ impl Conn {
             Link::Tcp | Link::RtuTcp => {
                 let addr = resolve(&format!("{}:{}", self.host.trim(), self.port)).map_err(|e| e.to_string())?;
                 let framing = if self.link == Link::Tcp { Framing::Tcp } else { Framing::RtuOverTcp };
-                open_tcp_client(addr, framing, self.unit, t).map_err(|e| format!("{} : {e}", tr("connexion impossible", "connection failed")))
+                open_tcp_client(addr, framing, self.unit, t).map_err(|e| format!("{} {e}", tr("connexion impossible :", "connection failed:")))
             }
-            Link::Serial => open_serial_client(self.serial.trim(), self.baud, self.parity, 1, self.unit, t).map_err(|e| e.to_string()),
+            Link::Serial => open_serial_client_fmt(self.serial.trim(), self.baud, self.data_bits, self.parity, self.stop_bits, self.unit, t).map_err(|e| e.to_string()),
         }
     }
 
@@ -81,11 +94,16 @@ impl Conn {
         match self.link {
             Link::Tcp => format!("TCP {}:{} · {} {}", self.host, self.port, tr("esclave", "unit"), self.unit),
             Link::RtuTcp => format!("RTU/TCP {}:{} · {} {}", self.host, self.port, tr("esclave", "unit"), self.unit),
-            Link::Serial => format!("{} {} 8{}1 · {} {}", self.serial, self.baud, self.parity.label(), tr("esclave", "unit"), self.unit),
+            Link::Serial => format!("{} {} {} · {} {}", self.serial, self.baud, self.byte_format(), tr("esclave", "unit"), self.unit),
         }
     }
 
-    /// Deux connexions désignent-elles le même appareil ?
+    /// Serial character format in short notation: 8N1, 8E1, 8N2…
+    pub fn byte_format(&self) -> String {
+        format!("{}{}{}", self.data_bits, self.parity.label(), self.stop_bits)
+    }
+
+    /// Do two connections point to the same device?
     pub fn same_target(&self, o: &Conn) -> bool {
         self.link == o.link
             && self.unit == o.unit
@@ -95,7 +113,7 @@ impl Conn {
             }
     }
 
-    /// Reprend les réglages d'un appareil trouvé par un scan.
+    /// Takes the settings of a device found by a scan.
     pub fn from_found(f: &Found) -> Conn {
         let mut c = Conn { unit: f.unit, ..Conn::default() };
         if f.transport == "rtu" {
@@ -104,11 +122,15 @@ impl Conn {
                 c.serial = port.to_string();
                 let mut it = rest.split_whitespace();
                 c.baud = it.next().and_then(|b| b.parse().ok()).unwrap_or(9600);
-                c.parity = match it.next().and_then(|s| s.chars().nth(1)) {
+                // "8E1" format: data, parity, stop
+                let f: Vec<char> = it.next().unwrap_or("").chars().collect();
+                c.data_bits = if f.first() == Some(&'7') { 7 } else { 8 };
+                c.parity = match f.get(1) {
                     Some('E') => ParityArg::Even,
                     Some('O') => ParityArg::Odd,
                     _ => ParityArg::None,
                 };
+                c.stop_bits = if f.get(2) == Some(&'2') { 2 } else { 1 };
             }
         } else {
             c.link = if f.transport == "tcp" { Link::Tcp } else { Link::RtuTcp };
@@ -120,8 +142,8 @@ impl Conn {
         c
     }
 
-    /// L'appareil répond-il ? (une réponse valide ou une exception Modbus prouve qu'il est là)
-    /// Renvoie le temps de réponse en millisecondes.
+    /// Does the device answer? (a valid answer or a Modbus exception proves it is there)
+    /// Returns the response time in milliseconds.
     pub fn ping(&self) -> Result<f64, String> {
         let t = std::time::Instant::now();
         let mut c = self.connect()?;
@@ -131,8 +153,8 @@ impl Conn {
         }
     }
 
-    /// Vérifie que les réglages sont cohérents (sans toucher au réseau).
-    /// `serial_ports` : ports série actuellement détectés sur cet ordinateur.
+    /// Checks that the settings are consistent (without touching the network).
+    /// `serial_ports`: serial ports currently detected on this computer.
     pub fn check(&self, serial_ports: &[String]) -> Vec<ConfigCheck> {
         use Level::*;
         let mut v = Vec::new();
@@ -180,12 +202,22 @@ impl Conn {
             } else {
                 add(tr("Vitesse", "Speed"), format!("{} baud", self.baud), Warn, tr("vitesse inhabituelle", "unusual speed"));
             }
-            let (txt, lvl, note) = match self.parity {
-                ParityArg::Even => (tr("8E1 (parité paire)", "8E1 (even parity)"), Ok, tr("parité par défaut de la norme Modbus", "default parity of the Modbus standard")),
-                ParityArg::Odd => (tr("8O1 (parité impaire)", "8O1 (odd parity)"), Ok, tr("à comparer avec l'appareil", "compare with the device")),
-                ParityArg::None => (tr("8N1 (sans parité)", "8N1 (no parity)"), Info, tr("courant, mais la norme prévoit parité paire (ou 8N2) : à comparer avec l'appareil", "common, but the standard calls for even parity (or 8N2): compare with the device")),
+            let par = match self.parity {
+                ParityArg::None => tr("sans parité", "no parity"),
+                ParityArg::Even => tr("parité paire", "even parity"),
+                ParityArg::Odd => tr("parité impaire", "odd parity"),
             };
-            add(tr("Format des octets", "Byte format"), txt.into(), lvl, note);
+            let stop = if self.stop_bits == 2 { tr("2 bits d'arrêt", "2 stop bits") } else { tr("1 bit d'arrêt", "1 stop bit") };
+            let txt = format!("{} ({} {}, {par}, {stop})", self.byte_format(), self.data_bits, tr("bits de données", "data bits"));
+            let (lvl, note) = match (self.data_bits, self.parity, self.stop_bits) {
+                (7, _, _) => (Bad, tr("Modbus RTU exige 8 bits de données : en 7 bits, les valeurs et le CRC au-delà de 127 sont tronqués (7 bits = Modbus ASCII, non géré)", "Modbus RTU requires 8 data bits: with 7 bits, values and CRC above 127 are truncated (7 bits = Modbus ASCII, not supported)")),
+                (_, ParityArg::Even, 1) => (Ok, tr("format par défaut de la norme Modbus", "default format of the Modbus standard")),
+                (_, ParityArg::Odd, 1) => (Ok, tr("prévu par la norme : à comparer avec l'appareil", "allowed by the standard: compare with the device")),
+                (_, ParityArg::None, 2) => (Ok, tr("prévu par la norme quand il n'y a pas de parité", "the standard's choice when there is no parity")),
+                (_, ParityArg::None, _) => (Info, tr("très courant, mais la norme prévoit 8E1 ou 8N2 : à comparer avec l'appareil", "very common, but the standard calls for 8E1 or 8N2: compare with the device")),
+                _ => (Warn, tr("parité + 2 bits d'arrêt : hors norme (12 bits par caractère), à n'utiliser que si l'appareil l'impose", "parity + 2 stop bits: non-standard (12 bits per character), use only if the device requires it")),
+            };
+            add(tr("Format des octets", "Byte format"), txt, lvl, note);
         }
         let u = self.unit;
         let (lvl, note) = match (serial, u) {
@@ -203,7 +235,7 @@ impl Conn {
             if self.address_base == 0 { tr("le registre n° 1 d'un manuel s'écrit 0 ici ; si les valeurs semblent décalées d'un cran, essaie « à partir de 1 », sinon teste N−1, N, N+1", "register no. 1 of a manual is written 0 here; if values seem off by one, try “starts at 1”, otherwise test N−1, N, N+1") } else { tr("le registre n° 1 du manuel s'écrit 1 ici (le fichier garde l'adresse sur le fil : 0)", "register no. 1 of the manual is written 1 here (the file keeps the wire address: 0)") },
         );
         if serial {
-            // Une réponse de 125 registres fait ~260 octets de 11 bits.
+            // A 125-register answer is ~260 characters of 11 bits.
             let min = (260.0 * 11.0 * 1000.0 / self.baud.max(1) as f64).ceil() as u64;
             if self.timeout_ms < min {
                 add(tr("Délai de réponse", "Response timeout"), format!("{} ms", self.timeout_ms), Warn, &format!("{} ({} {min} ms)", tr("court pour une longue trame à cette vitesse", "short for a long frame at this speed"), tr("≥ conseillé :", "recommended ≥")));
@@ -224,22 +256,22 @@ pub struct Device {
     pub id: u64,
     pub name: String,
     pub conn: Conn,
-    /// Identification lue sur l'appareil (fabricant / modèle), si disponible.
+    /// Identification read from the device (vendor / model), if available.
     #[serde(default)]
     pub identity: Option<String>,
     #[serde(default)]
     pub notes: String,
-    /// Détecté par un scan (et pas encore confirmé par une lecture de sa table).
+    /// Found by a scan (and not yet confirmed by reading its table).
     #[serde(default)]
     pub from_scan: bool,
     #[serde(default)]
     pub table: Vec<Check>,
-    /// Groupes de lignes : un nom et une couleur, rien d'autre.
+    /// Row groups: a name and a colour, nothing else.
     #[serde(default)]
     pub groups: Vec<Group>,
 }
 
-/// Groupe de lignes d'une table : nom + couleur RGB.
+/// Row group of a table: name + RGB colour.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub name: String,
@@ -254,7 +286,7 @@ pub struct Template {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Project {
-    /// Version du format de fichier (2 = Regbee : coef/offset + groupes, sans valeur attendue).
+    /// File format version (2 = Regbee: scale/offset + groups, no expected value).
     #[serde(default)]
     pub version: u32,
     #[serde(default)]
@@ -274,7 +306,7 @@ impl Project {
         id
     }
 
-    /// Ajoute un appareil trouvé par scan s'il n'est pas déjà dans la liste. Renvoie son id si ajouté.
+    /// Adds a device found by a scan unless it is already listed. Returns its id if added.
     pub fn add_found(&mut self, f: &Found) -> Option<u64> {
         let conn = Conn::from_found(f);
         if self.devices.iter().any(|d| d.conn.same_target(&conn)) {
@@ -293,11 +325,11 @@ impl Project {
     }
 
     pub fn load(path: &Path) -> Result<Project, String> {
-        let s = std::fs::read_to_string(path).map_err(|e| format!("lecture de {} : {e}", path.display()))?;
-        serde_json::from_str(&s).map_err(|e| format!("fichier projet invalide : {e}"))
+        let s = std::fs::read_to_string(path).map_err(|e| format!("{} {}{} {e}", tr("lecture de", "reading"), path.display(), colon()))?;
+        serde_json::from_str(&s).map_err(|e| format!("{} {e}", tr("fichier projet invalide :", "invalid project file:")))
     }
 
-    /// Écriture atomique (fichier temporaire puis renommage) pour ne jamais laisser un fichier à moitié écrit.
+    /// Atomic write (temporary file, then rename) so a file is never left half-written.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -309,7 +341,7 @@ impl Project {
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 
-    /// Dossier de configuration propre à chaque système (sans le nom de l'application).
+    /// Per-OS configuration folder (without the application name).
     fn config_base() -> Option<PathBuf> {
         if cfg!(target_os = "windows") {
             std::env::var_os("APPDATA").map(PathBuf::from)
@@ -320,13 +352,13 @@ impl Project {
         }
     }
 
-    /// Dossier de configuration de Regbee (préférences, sauvegarde automatique).
+    /// Regbee's configuration folder (preferences, autosave).
     pub fn config_dir() -> Option<PathBuf> {
         Self::config_base().map(|b| b.join("regbee"))
     }
 
-    /// Emplacement de la sauvegarde automatique. Si elle n'existe pas encore mais que
-    /// l'ancienne (dossier « modbus-scout ») existe, on part de celle-ci.
+    /// Autosave location. If it does not exist yet but the old one (folder "modbus-scout")
+    /// does, that one is used.
     pub fn autosave_path() -> Option<PathBuf> {
         let new = Self::config_dir()?.join("projet.json");
         if !new.exists() {
@@ -338,7 +370,7 @@ impl Project {
     }
 }
 
-// ------------------------------------------------------------------ import CSV
+// ------------------------------------------------------------------ CSV import
 
 fn norm(s: &str) -> String {
     s.trim().trim_matches('"').to_lowercase().replace(['é', 'è', 'ê'], "e").replace(['à', 'â'], "a").replace(['_', '-', ' '], "")
@@ -374,8 +406,8 @@ fn parse_order(s: &str) -> Option<ByteOrder> {
     })
 }
 
-/// Adresse Modicon à 6 chiffres : 400001 = holding 0, 300001 = input 0, 100001 = discrete 0.
-/// Renvoie la zone et le décalage dans la zone (premier registre = 0).
+/// 6-digit Modicon address: 400001 = holding 0, 300001 = input 0, 100001 = discrete 0.
+/// Returns the zone and the offset in the zone (first register = 0).
 pub fn modicon_6digit(n: u32) -> Option<(&'static str, u32)> {
     match n {
         400001..=499999 => Some(("holding", n - 400001)),
@@ -385,12 +417,12 @@ pub fn modicon_6digit(n: u32) -> Option<(&'static str, u32)> {
     }
 }
 
-/// Zone + adresse. Accepte les adresses « Modicon » (40001 = holding 0, 30001 = input 0, 00001 = coil 0, 10001 = discrete 0).
+/// Zone + address. Accepts Modicon addresses (40001 = holding 0, 30001 = input 0, 00001 = coil 0, 10001 = discrete 0).
 fn parse_zone_addr(zone: Option<&str>, addr: &str) -> Result<(String, u16), String> {
     let a = addr.trim().trim_matches('"');
     let n: u32 = match a.strip_prefix("0x").or_else(|| a.strip_prefix("0X")) {
-        Some(h) => u32::from_str_radix(h, 16).map_err(|_| format!("adresse invalide « {a} »"))?,
-        None => a.parse().map_err(|_| format!("adresse invalide « {a} »"))?,
+        Some(h) => u32::from_str_radix(h, 16).map_err(|_| format!("{} {a}", tr("adresse invalide :", "invalid address:")))?,
+        None => a.parse().map_err(|_| format!("{} {a}", tr("adresse invalide :", "invalid address:")))?,
     };
     let z = zone.map(norm).unwrap_or_default();
     let from_zone = match z.as_str() {
@@ -399,11 +431,11 @@ fn parse_zone_addr(zone: Option<&str>, addr: &str) -> Result<(String, u16), Stri
         "coil" | "coils" | "fc01" | "01" | "1" | "0x" => Some("coil"),
         "discrete" | "discreteinput" | "discreteinputs" | "di" | "fc02" | "02" | "2" | "1x" => Some("discrete"),
         "" => None,
-        other => return Err(format!("zone inconnue « {other} »")),
+        other => return Err(format!("{} {other}", tr("zone inconnue :", "unknown zone:"))),
     };
     if let Some(z) = from_zone {
-        // Zone explicite : on convertit seulement une adresse Modicon à 5 chiffres de cette zone
-        // (40001 -> 0). Pour les coils, l'adresse est toujours prise telle quelle.
+        // Explicit zone: only a 5-digit Modicon address of that zone is converted
+        // (40001 -> 0). Coil addresses are always taken as they are.
         let base = match z {
             "holding" => Some(40001),
             "input" => Some(30001),
@@ -415,11 +447,11 @@ fn parse_zone_addr(zone: Option<&str>, addr: &str) -> Result<(String, u16), Stri
             (_, Some(b)) if (b..b + 9999).contains(&n) => n - b,
             _ => n,
         };
-        return Ok((z.to_string(), u16::try_from(off).map_err(|_| format!("adresse {n} hors limites"))?));
+        return Ok((z.to_string(), u16::try_from(off).map_err(|_| format!("{} {n} {}", tr("adresse", "address"), tr("hors limites", "out of range")))?));
     }
-    // Sans zone : l'adresse seule doit être au format Modicon à 5 chiffres, sinon holding.
+    // No zone: a Modicon address (5 or 6 digits) gives the zone, anything else is holding.
     if let Some((z, off)) = modicon_6digit(n) {
-        return Ok((z.to_string(), u16::try_from(off).map_err(|_| format!("adresse {n} hors limites"))?));
+        return Ok((z.to_string(), u16::try_from(off).map_err(|_| format!("{} {n} {}", tr("adresse", "address"), tr("hors limites", "out of range")))?));
     }
     let (z, off) = match n {
         40001..=49999 => ("holding", n - 40001),
@@ -427,10 +459,10 @@ fn parse_zone_addr(zone: Option<&str>, addr: &str) -> Result<(String, u16), Stri
         10001..=19999 => ("discrete", n - 10001),
         _ => ("holding", n),
     };
-    Ok((z.to_string(), u16::try_from(off).map_err(|_| format!("adresse {n} hors limites"))?))
+    Ok((z.to_string(), u16::try_from(off).map_err(|_| format!("{} {n} {}", tr("adresse", "address"), tr("hors limites", "out of range")))?))
 }
 
-/// Déplace l'élément `from` pour qu'il prenne la place `to` (glisser-déposer d'une ligne).
+/// Moves item `from` so that it takes place `to` (row drag and drop).
 pub fn move_row<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from >= v.len() || to >= v.len() || from == to {
         return;
@@ -439,15 +471,18 @@ pub fn move_row<T>(v: &mut Vec<T>, from: usize, to: usize) {
     v.insert(to, item);
 }
 
-/// Importe une table depuis un CSV (séparateur `;` `,` ou tabulation, avec ou sans en-tête).
-/// Colonnes reconnues : nom/name/libellé, adresse/address, zone/table/fc, type/format, ordre/order,
-/// échelle/scale, décalage/offset, groupe/group, nombre/count. (Les colonnes attendu/tolérance des anciennes versions sont ignorées.)
+/// Imports a table from CSV (`;`, `,` or tab separator, with or without a header).
+/// Recognised columns: nom/name/libellé, adresse/address, zone/table/fc, type/format, ordre/order,
+/// échelle/scale, décalage/offset, groupe/group, nombre/count. (Old expected/tolerance columns are ignored.)
 pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
     let text = text.trim_start_matches('\u{feff}');
-    let first = text.lines().find(|l| !l.trim().is_empty()).ok_or("fichier vide")?;
+    let first = text.lines().find(|l| !l.trim().is_empty()).ok_or(tr("fichier vide", "empty file"))?;
     let sep = [';', '\t', ','].into_iter().max_by_key(|c| first.matches(*c).count()).unwrap();
     let split = |l: &str| -> Vec<String> { l.split(sep).map(|c| c.trim().trim_matches('"').trim().to_string()).collect() };
     let rows: Vec<Vec<String>> = text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).map(split).collect();
+    if rows.is_empty() {
+        return Err(tr("aucune ligne exploitable", "no usable row").into());
+    }
 
     let names = |c: &str| -> Option<&'static str> {
         Some(match norm(c).as_str() {
@@ -469,7 +504,7 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
     let (cols, data): (Vec<Option<&'static str>>, &[Vec<String>]) = if has_header {
         (header, &rows[1..])
     } else {
-        // Sans en-tête : nom ; adresse ; type  (ou adresse ; type)
+        // No header: name ; address ; type  (or address ; type)
         let n = rows[0].len();
         (if n >= 3 { vec![Some("name"), Some("address"), Some("format")] } else if n == 2 { vec![Some("address"), Some("format")] } else { vec![Some("address")] }, &rows[..])
     };
@@ -478,15 +513,15 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
     for (i, r) in data.iter().enumerate() {
         let line = i + 1 + has_header as usize;
         let get = |k: &str| cols.iter().position(|c| *c == Some(k)).and_then(|p| r.get(p)).map(|s| s.as_str()).filter(|s| !s.is_empty());
-        let addr = get("address").ok_or_else(|| format!("ligne {line} : adresse manquante"))?;
-        let (zone, address) = parse_zone_addr(get("zone"), addr).map_err(|e| format!("ligne {line} : {e}"))?;
+        let addr = get("address").ok_or_else(|| format!("{} {line}{} {}", tr("ligne", "line"), colon(), tr("adresse manquante", "missing address")))?;
+        let (zone, address) = parse_zone_addr(get("zone"), addr).map_err(|e| format!("{} {line}{} {e}", tr("ligne", "line"), colon()))?;
         let format = match get("format") {
-            Some(f) => parse_format(f).ok_or_else(|| format!("ligne {line} : type inconnu « {f} »"))?,
+            Some(f) => parse_format(f).ok_or_else(|| format!("{} {line}{} {} {f}", tr("ligne", "line"), colon(), tr("type inconnu :", "unknown type:")))?,
             None => DataFormat::U16,
         };
         let num = |k: &str, d: f64| -> Result<f64, String> {
             match get(k) {
-                Some(v) => v.replace(',', ".").parse().map_err(|_| format!("ligne {line} : « {v} » n'est pas un nombre ({k})")),
+                Some(v) => v.replace(',', ".").parse().map_err(|_| format!("{} {line}{} {v} {} ({k})", tr("ligne", "line"), colon(), tr("n'est pas un nombre", "is not a number"))),
                 None => Ok(d),
             }
         };
@@ -496,7 +531,7 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
             address,
             format,
             order: match get("order") {
-                Some(o) => parse_order(o).ok_or_else(|| format!("ligne {line} : ordre inconnu « {o} »"))?,
+                Some(o) => parse_order(o).ok_or_else(|| format!("{} {line}{} {} {o}", tr("ligne", "line"), colon(), tr("ordre inconnu :", "unknown order:")))?,
                 None => ByteOrder::Abcd,
             },
             count: get("count").and_then(|c| c.parse().ok()),
@@ -505,21 +540,22 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
             group: get("group").unwrap_or("").to_string(),
             addr_style: Default::default(),
             unit: get("unit").unwrap_or("").to_string(),
+            bits: false,
         });
     }
     if out.is_empty() {
-        return Err("aucune ligne exploitable".into());
+        return Err(tr("aucune ligne exploitable", "no usable row").into());
     }
     Ok(out)
 }
 
-/// Export CSV d'une table (point-virgule, lisible dans Excel en français).
+/// CSV export of a table (semicolon-separated, as Excel expects with European settings).
 pub fn export_csv(rows: &[Check]) -> String {
-    let mut s = String::from("nom;zone;adresse;type;ordre;echelle;decalage;groupe;unite;nombre\n");
+    let mut s = String::from(tr("nom;zone;adresse;type;ordre;echelle;decalage;groupe;unite;nombre\n", "name;zone;address;type;order;scale;offset;group;unit;count\n"));
     for c in rows {
         let ty = serde_json::to_value(c.format).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
         let or = serde_json::to_value(c.order).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        // `nombre` : nombre de registres (indispensable pour ascii/hex, vide sinon).
+        // `count`: number of registers (required for ascii/hex, empty otherwise).
         let count = c.count.map(|n| n.to_string()).unwrap_or_default();
         s.push_str(&format!("{};{};{};{};{};{};{};{};{};{count}\n", c.name.replace(';', ","), c.zone, c.address, ty, or, c.scale, c.offset, c.group.replace(';', ","), c.unit.replace(';', ",")));
     }
@@ -533,7 +569,7 @@ mod tests {
     #[test]
     fn csv_with_header_and_modicon() {
         let t = "Nom;Adresse;Type;Attendu;Echelle\nTension L1;40001;float32;230,5;1\nCompteur;40010;uint32;;0.1\nEtat;10001;;1;\n";
-        // la colonne « Attendu » (ancien format) est ignorée
+        // the "Attendu" column (old format) is ignored
         let r = import_csv(t).unwrap();
         assert_eq!(r.len(), 3);
         assert_eq!((r[0].zone.as_str(), r[0].address, r[0].format), ("holding", 0, DataFormat::F32));
@@ -549,6 +585,7 @@ mod tests {
         let r = import_csv("Débit;0x10;float\nPression;20;real").unwrap();
         assert_eq!((r[0].address, r[0].format, r[1].address), (16, DataFormat::F32, 20));
         assert!(import_csv("\n\n").is_err());
+        assert!(import_csv("# comment only\n").is_err(), "no panic on a file without data rows");
         assert!(import_csv("Nom;Adresse\nX;abc\n").unwrap_err().contains("ligne 2"));
         assert!(import_csv("Nom;Adresse;Type\nX;1;bidule\n").unwrap_err().contains("type inconnu"));
     }
@@ -568,7 +605,7 @@ mod tests {
 
     #[test]
     fn old_project_file_still_loads() {
-        // ancien format : lignes avec « expected »/« tolerance », sans groupes ni version
+        // old format: rows with "expected"/"tolerance", no groups, no version
         let old = r#"{"devices":[{"id":1,"name":"A","conn":{"link":"tcp","host":"1.2.3.4","port":502,"serial":"","baud":9600,"parity":"none","unit":1,"timeout_ms":1000},"table":[{"name":"x","address":3,"format":"f32","expected":"1.5","tolerance":0.1}]}],"next_id":2}"#;
         let p: Project = serde_json::from_str(old).unwrap();
         assert_eq!(p.version, 0);
@@ -585,7 +622,7 @@ mod tests {
         assert_eq!(v, ['d', 'b', 'c', 'a']);
         move_row(&mut v, 1, 9);
         move_row(&mut v, 2, 2);
-        assert_eq!(v, ['d', 'b', 'c', 'a'], "indices hors limites ou identiques : rien ne bouge");
+        assert_eq!(v, ['d', 'b', 'c', 'a'], "out-of-range or equal indexes: nothing moves");
     }
 
     #[test]
@@ -604,7 +641,7 @@ mod tests {
 
     #[test]
     fn csv_roundtrip_keeps_count() {
-        // ascii/hex : sans `count`, la ligne réimportée ne peut plus être lue
+        // ascii/hex: without `count`, the re-imported row could no longer be read
         let rows = import_csv("Nom;Adresse;Type;Nombre\nN° de série;10;ascii;8\nBrut;20;hex;3\nT;30;uint16;\n").unwrap();
         let back = import_csv(&export_csv(&rows)).unwrap();
         assert_eq!(back.iter().map(|c| c.count).collect::<Vec<_>>(), vec![Some(8), Some(3), None]);
@@ -627,11 +664,28 @@ mod tests {
         let s = Conn { link: Link::Serial, serial: "COM3".into(), baud: 9600, parity: ParityArg::Even, unit: 0, timeout_ms: 100, ..Conn::default() };
         let ports = ["COM3".to_string()];
         assert_eq!(level(&s, "Port série", &ports), Some(Level::Ok));
-        assert_eq!(level(&s, "Port série", &[]), Some(Level::Bad), "port absent");
-        assert_eq!(level(&s, "Adresse esclave", &ports), Some(Level::Bad), "0 en série");
-        assert_eq!(level(&s, "Délai", &ports), Some(Level::Warn), "100 ms trop court à 9600 bauds");
+        assert_eq!(level(&s, "Port série", &[]), Some(Level::Bad), "port missing");
+        assert_eq!(level(&s, "Adresse esclave", &ports), Some(Level::Bad), "0 on serial");
+        assert_eq!(level(&s, "Délai", &ports), Some(Level::Warn), "100 ms too short at 9600 baud");
         assert_eq!(level(&Conn { timeout_ms: 400, unit: 5, ..s.clone() }, "Délai", &ports), Some(Level::Ok));
         assert_eq!(level(&Conn { baud: 12345, ..s.clone() }, "Vitesse", &ports), Some(Level::Warn));
+        assert_eq!(level(&s, "Format", &ports), Some(Level::Ok), "8E1");
+        assert_eq!(level(&Conn { parity: ParityArg::None, stop_bits: 2, ..s.clone() }, "Format", &ports), Some(Level::Ok), "8N2");
+        assert_eq!(level(&Conn { parity: ParityArg::None, ..s.clone() }, "Format", &ports), Some(Level::Info), "8N1");
+        assert_eq!(level(&Conn { stop_bits: 2, ..s.clone() }, "Format", &ports), Some(Level::Warn), "8E2");
+        assert_eq!(level(&Conn { data_bits: 7, ..s.clone() }, "Format", &ports), Some(Level::Bad), "7E1");
+        assert_eq!(Conn { data_bits: 7, stop_bits: 2, ..s.clone() }.byte_format(), "7E2");
+    }
+
+    #[test]
+    fn serial_format_from_scan_and_old_projects() {
+        let f = Found { transport: "rtu".into(), target: "/dev/ttyUSB0 @ 19200 8N2".into(), unit: 3, response: String::new(), device_id: None };
+        let c = Conn::from_found(&f);
+        assert_eq!((c.baud, c.data_bits, c.parity, c.stop_bits), (19200, 8, ParityArg::None, 2));
+        // project saved before data/stop bits existed: 8 and 1 by default
+        let old = r#"{"link":"serial","host":"","port":502,"serial":"COM3","baud":9600,"parity":"even","unit":1,"timeout_ms":1000}"#;
+        let c: Conn = serde_json::from_str(old).unwrap();
+        assert_eq!(c.byte_format(), "8E1");
     }
 
     #[test]
@@ -639,7 +693,7 @@ mod tests {
         let mut p = Project::default();
         let f = Found { transport: "tcp".into(), target: "10.0.0.5:502".into(), unit: 2, response: String::new(), device_id: None };
         assert!(p.add_found(&f).is_some());
-        assert!(p.add_found(&f).is_none(), "doublon");
+        assert!(p.add_found(&f).is_none(), "duplicate");
         let dir = std::env::temp_dir().join(format!("ms-test-{}", std::process::id()));
         let path = dir.join("p.json");
         p.save(&path).unwrap();

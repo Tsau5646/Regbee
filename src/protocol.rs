@@ -1,4 +1,4 @@
-//! Primitives du protocole Modbus : erreurs, CRC, client haut niveau.
+//! Modbus protocol primitives: errors, CRC, high-level client.
 
 use serde::Serialize;
 use std::fmt;
@@ -17,7 +17,7 @@ pub const FC_ENCAPSULATED: u8 = 0x2B;
 pub enum Error {
     Timeout,
     Io(io::Error),
-    /// Réponse d'exception Modbus (le code est celui de l'appareil).
+    /// Modbus exception response (code sent by the device).
     Exception(u8),
     Protocol(String),
 }
@@ -28,9 +28,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Timeout => write!(f, "{}", crate::prefs::tr("délai dépassé", "timeout")),
-            Error::Io(e) => write!(f, "{} : {e}", crate::prefs::tr("erreur E/S", "I/O error")),
+            Error::Io(e) => write!(f, "{} {e}", crate::prefs::tr("erreur E/S :", "I/O error:")),
             Error::Exception(c) => write!(f, "exception 0x{c:02X} ({})", exception_name(*c)),
-            Error::Protocol(s) => write!(f, "{} : {s}", crate::prefs::tr("erreur de protocole", "protocol error")),
+            Error::Protocol(s) => write!(f, "{} {s}", crate::prefs::tr("erreur de protocole :", "protocol error:")),
         }
     }
 }
@@ -72,7 +72,7 @@ pub fn crc16(data: &[u8]) -> u16 {
     crc
 }
 
-/// Un transport échange un PDU (code fonction + données) avec un esclave.
+/// A transport exchanges a PDU (function code + data) with a slave.
 pub trait Transport: Send {
     fn request(&mut self, unit: u8, pdu: &[u8]) -> Result<Vec<u8>>;
 }
@@ -97,19 +97,19 @@ fn id_object_name(id: u8) -> &'static str {
     }
 }
 
-/// Un échange requête / réponse, pour le journal. Les octets sont ceux du PDU Modbus (code fonction + données).
+/// One request/response exchange, for the log. Bytes are the Modbus PDU (function code + data).
 #[derive(Debug, Clone)]
 pub struct Exchange {
     pub at: std::time::SystemTime,
     pub unit: u8,
     pub request: Vec<u8>,
-    /// Réponse reçue (y compris une réponse d'exception) ; `None` si rien n'est revenu.
+    /// Response received (including an exception response); `None` if nothing came back.
     pub response: Option<Vec<u8>>,
     pub error: Option<String>,
     pub ms: f64,
 }
 
-/// Résumé lisible d'une requête : « FC03 @0 ×2 », « FC06 @5 = 1234 ».
+/// Readable summary of a request: "FC03 @0 ×2", "FC06 @5 = 1234".
 pub fn describe_request(pdu: &[u8]) -> String {
     let w = |i: usize| pdu.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     match (pdu.first().copied(), w(1), w(3)) {
@@ -124,10 +124,10 @@ pub fn describe_request(pdu: &[u8]) -> String {
 pub struct Client {
     transport: Box<dyn Transport>,
     pub unit: u8,
-    /// Reçoit chaque échange (journal). `None` : rien n'est enregistré.
+    /// Receives every exchange (log). `None`: nothing is recorded.
     pub sink: Option<Box<dyn Fn(Exchange) + Send>>,
-    /// Numérotation des adresses vue par l'utilisateur : 0 = adresse sur le fil (défaut),
-    /// 1 = numérotation « manuel » où le premier registre est le n° 1 (adresse sur le fil = adresse - 1).
+    /// Address numbering seen by the user: 0 = wire address (default),
+    /// 1 = "manual" numbering where the first register is number 1 (wire address = address - 1).
     pub address_base: u16,
 }
 
@@ -136,13 +136,13 @@ impl Client {
         Self { transport, unit, sink: None, address_base: 0 }
     }
 
-    /// Convertit une adresse « utilisateur » en adresse sur le fil.
+    /// Converts a user address into a wire address.
     fn wire(&self, addr: u16) -> Result<u16> {
         addr.checked_sub(self.address_base)
             .ok_or_else(|| Error::Protocol(format!("{} {addr} {} {}", crate::prefs::tr("adresse", "address"), crate::prefs::tr("invalide : la numérotation commence à", "invalid: numbering starts at"), self.address_base)))
     }
 
-    /// Envoie un PDU et renvoie la réponse, en convertissant les exceptions en erreurs.
+    /// Sends a PDU and returns the response, turning exceptions into errors.
     pub fn call(&mut self, pdu: &[u8]) -> Result<Vec<u8>> {
         let at = std::time::SystemTime::now();
         let t0 = std::time::Instant::now();
@@ -212,7 +212,7 @@ impl Client {
             .map(|_| ())
     }
 
-    /// FC 16 : écrit plusieurs registres consécutifs.
+    /// FC 16: writes several consecutive registers.
     pub fn write_multiple_regs(&mut self, addr: u16, values: &[u16]) -> Result<()> {
         let addr = self.wire(addr)?;
         let mut pdu = vec![FC_WRITE_REGS, (addr >> 8) as u8, addr as u8, (values.len() >> 8) as u8, values.len() as u8, (values.len() * 2) as u8];
@@ -220,7 +220,7 @@ impl Client {
         self.call(&pdu).map(|_| ())
     }
 
-    /// FC 0x2B / MEI 0x0E : identification de l'appareil (niveau « basic »).
+    /// FC 0x2B / MEI 0x0E: device identification ("basic" level).
     pub fn read_device_id(&mut self) -> Result<Vec<IdObject>> {
         let mut out = Vec::new();
         let mut obj = 0u8;

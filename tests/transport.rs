@@ -1,4 +1,4 @@
-//! Robustesse des transports TCP face à un appareil qui répond en retard.
+//! TCP transports facing a device that answers late.
 
 use regbee::protocol::{crc16, FC_READ_HOLDING};
 use regbee::transport::{open_tcp_client, Framing};
@@ -12,8 +12,8 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_millis(200);
 const LATE: Duration = Duration::from_millis(400);
 
-/// Appareil simulé : la toute première requête reçoit sa réponse APRÈS le délai du client,
-/// les suivantes immédiatement. Chaque registre lu vaut son adresse, pour repérer un décalage.
+/// Simulated device: the very first request gets its answer AFTER the client's timeout,
+/// the next ones at once. Each register read holds its address, to spot a shift.
 fn slow_first_device(framing: Framing) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
@@ -29,7 +29,7 @@ fn slow_first_device(framing: Framing) -> SocketAddr {
 
 fn serve(mut s: TcpStream, framing: Framing, first: &AtomicBool) {
     loop {
-        // Requête : MBAP (7) + PDU (5) en TCP, adresse + PDU (5) + CRC en RTU.
+        // Request: MBAP (7) + PDU (5) on TCP, address + PDU (5) + CRC on RTU.
         let mut req = vec![0u8; if framing == Framing::Tcp { 12 } else { 8 }];
         if s.read_exact(&mut req).is_err() {
             return;
@@ -61,11 +61,11 @@ fn serve(mut s: TcpStream, framing: Framing, first: &AtomicBool) {
 
 fn reads_after_a_late_answer(framing: Framing) {
     let mut c = open_tcp_client(slow_first_device(framing), framing, 1, TIMEOUT).unwrap();
-    assert!(c.read_regs(FC_READ_HOLDING, 10, 1).is_err(), "la première réponse arrive trop tard");
-    // On laisse arriver la réponse tardive : elle ne doit être prise pour aucune des suivantes.
+    assert!(c.read_regs(FC_READ_HOLDING, 10, 1).is_err(), "the first answer comes too late");
+    // Let the late answer arrive: it must not be taken for any of the next ones.
     thread::sleep(LATE);
     for reg in [20u16, 30, 40, 50] {
-        assert_eq!(c.read_regs(FC_READ_HOLDING, reg, 1).unwrap(), vec![reg], "{framing:?} : lecture @{reg} décalée");
+        assert_eq!(c.read_regs(FC_READ_HOLDING, reg, 1).unwrap(), vec![reg], "{framing:?}: read @{reg} shifted");
     }
 }
 

@@ -1,0 +1,2 @@
+/* Shown by macOS the first time Regbee reaches the local network. */
+NSLocalNetworkUsageDescription = "Regbee communique avec les appareils Modbus de ton réseau local (automates, compteurs, passerelles).";

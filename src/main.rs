@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use regbee::decode::{compare, decode, parse_frame, parse_hex, ByteOrder, DataFormat, Payload};
+use regbee::prefs::{colon, set_lang, tr, Lang};
 use regbee::probe::{probe, ProbeOptions, Zone};
 use regbee::protocol::Client;
 use regbee::scan::*;
@@ -10,7 +11,7 @@ use regbee::verify::{run_plan, Plan};
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "regbee", version, about = "Scanner Modbus (TCP / RTU / RTU over TCP) et testeur de table de registres")]
+#[command(name = "regbee", version, about = "Modbus scanner (TCP / RTU / RTU over TCP) and register table tester")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -18,45 +19,45 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Cherche des appareils Modbus
+    /// Find Modbus devices
     #[command(subcommand)]
     Scan(ScanCmd),
-    /// Explore la table Modbus d'un appareil connu
+    /// Explore the Modbus table of a known device
     Probe(ProbeArgs),
-    /// Liste les ports série détectés
+    /// List the detected serial ports
     Ports,
-    /// Décode une trame hexa (Modbus TCP, RTU, PDU ou données brutes) et la compare à une valeur attendue
+    /// Decode a hex frame (Modbus TCP, RTU, PDU or raw data) and compare it with an expected value
     Decode(DecodeArgs),
-    /// Rejoue un plan de lecture (JSON) sur un appareil : code de sortie 1 si une lecture échoue
+    /// Replay a read plan (JSON) on a device: exit code 1 if a read fails
     Verify(VerifyArgs),
-    /// Lance un appareil Modbus simulé pour s'entraîner
+    /// Start a simulated Modbus device for practice
     Sim(SimArgs),
 }
 
 #[derive(Subcommand)]
 enum ScanCmd {
-    /// Scan réseau : plage IP, port ouvert puis sondage des adresses esclaves
+    /// Network scan: IP range, open port, then probe of the slave addresses
     Net {
-        /// Ex : 192.168.1.0/24, 10.0.0.5-10.0.0.20, 10.0.0.5-20, 10.0.0.7
+        /// E.g. 192.168.1.0/24, 10.0.0.5-10.0.0.20, 10.0.0.5-20, 10.0.0.7
         range: String,
         #[arg(long, default_value_t = 502)]
         port: u16,
         #[arg(long, value_enum, default_value_t = Framing::Tcp)]
         framing: Framing,
-        /// Adresses esclaves à sonder (ex : 1-247). Défaut : 1,0,255
+        /// Slave addresses to probe (e.g. 1-247). Default: 1,0,255
         #[arg(long, default_value = "1,0,255")]
         units: String,
         #[arg(long, default_value_t = 500)]
         timeout_ms: u64,
         #[arg(long, default_value_t = 64)]
         threads: usize,
-        /// Résultat final en JSON
+        /// Final result as JSON
         #[arg(long)]
         json: bool,
     },
-    /// Scan série RTU (RS-485 / USB) : ports, vitesses, parités, adresses esclaves
+    /// Serial RTU scan (RS-485 / USB): ports, speeds, parities, slave addresses
     Serial {
-        /// Ports (ex : /dev/ttyUSB0,COM3). Défaut : tous les ports détectés
+        /// Ports (e.g. /dev/ttyUSB0,COM3). Default: every detected port
         #[arg(long, value_delimiter = ',')]
         ports: Vec<String>,
         #[arg(long, value_delimiter = ',', default_values_t = [9600u32, 19200])]
@@ -76,13 +77,13 @@ enum ScanCmd {
 
 #[derive(Args)]
 struct TargetArgs {
-    /// Modbus TCP : host[:port]
+    /// Modbus TCP: host[:port]
     #[arg(long, group = "target")]
     tcp: Option<String>,
-    /// RTU over TCP : host[:port]
+    /// RTU over TCP: host[:port]
     #[arg(long, group = "target")]
     rtu_tcp: Option<String>,
-    /// RTU série : /dev/ttyUSB0, COM3…
+    /// Serial RTU: /dev/ttyUSB0, COM3…
     #[arg(long, group = "target")]
     serial: Option<String>,
     #[arg(long, default_value_t = 9600)]
@@ -95,32 +96,32 @@ struct TargetArgs {
     unit: u8,
     #[arg(long, default_value_t = 1000)]
     timeout_ms: u64,
-    /// Numérotation des adresses : 0 = adresse sur le fil (défaut), 1 = comme un manuel (registre n° 1 = adresse 1, envoyée 0 sur le fil)
+    /// Address numbering: 0 = wire address (default), 1 = like a manual (register no. 1 = address 1, sent as 0)
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=1))]
     address_base: u16,
 }
 
 #[derive(Args)]
 struct VerifyArgs {
-    /// Fichier de plan de test (JSON)
+    /// Read plan file (JSON)
     plan: String,
     #[command(flatten)]
     target: TargetArgs,
-    /// Résultat en JSON
+    /// Result as JSON
     #[arg(long)]
     json: bool,
 }
 
 #[derive(Args)]
 struct DecodeArgs {
-    /// Trame en hexa : "01 03 04 42 F6 E9 79 ..." (espaces, 0x et virgules acceptés)
+    /// Hex frame: "01 03 04 42 F6 E9 79 ..." (spaces, 0x and commas accepted)
     hex: String,
-    /// Format dans lequel lire la valeur (sinon : tableau de tous les formats)
+    /// Format to read the value in (otherwise: table of every format)
     #[arg(long, value_enum)]
     format: Option<DataFormat>,
     #[arg(long, value_enum, default_value_t = ByteOrder::Abcd)]
     order: ByteOrder,
-    /// Valeur attendue : code de sortie 1 si elle diffère (nécessite --format)
+    /// Expected value: exit code 1 if it differs (requires --format)
     #[arg(long)]
     expect: Option<String>,
     #[arg(long, default_value_t = 0.0)]
@@ -129,7 +130,7 @@ struct DecodeArgs {
     scale: f64,
     #[arg(long, default_value_t = 0.0)]
     offset: f64,
-    /// Index du premier registre à décoder dans la trame
+    /// Index of the first register to decode in the frame
     #[arg(long, default_value_t = 0)]
     skip: usize,
 }
@@ -138,19 +139,22 @@ struct DecodeArgs {
 struct ProbeArgs {
     #[command(flatten)]
     target: TargetArgs,
-    /// Dernière adresse à explorer + 1 (max 65536)
+    /// First address to explore
+    #[arg(long, default_value_t = 0)]
+    start_address: u32,
+    /// Last address to explore + 1 (max 65536)
     #[arg(long, default_value_t = 1000)]
     max_address: u32,
-    /// Granularité (1 = exact ; 8 ou 16 = beaucoup plus rapide sur de grandes plages, au prix d'une précision réduite)
+    /// Granularity (1 = exact; 8 or 16 = much faster on large ranges, at the cost of precision)
     #[arg(long, default_value_t = 1)]
     granularity: u32,
-    /// Pause entre requêtes (ms) pour ménager l'appareil
+    /// Pause between requests (ms) to spare the device
     #[arg(long, default_value_t = 0)]
     delay_ms: u64,
-    /// Autorise un test d'ÉCRITURE réversible (1 coil + 1 holding register). Dangereux sur un équipement en service !
+    /// Allow a reversible WRITE test (1 coil + 1 holding register). Dangerous on equipment in service!
     #[arg(long)]
     allow_write: bool,
-    /// Fichier de sortie (sinon : résumé à l'écran uniquement)
+    /// Output file (otherwise: summary on screen only)
     #[arg(short, long)]
     output: Option<String>,
     #[arg(long, value_enum, default_value_t = Fmt::Json)]
@@ -183,16 +187,16 @@ fn print_found(f: &Found) {
         .as_ref()
         .map(|v| v.iter().map(|o| o.value.clone()).collect::<Vec<_>>().join(" / "))
         .unwrap_or_default();
-    println!("[TROUVÉ] {:<12} {:<28} unit {:<3} {}  {}", f.transport, f.target, f.unit, f.response, id);
+    println!("[{}] {:<12} {:<28} unit {:<3} {}  {}", tr("TROUVÉ", "FOUND"), f.transport, f.target, f.unit, f.response, id);
 }
 
 fn finish(found: &[Found], json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(found)?);
     } else {
-        eprintln!("\n{} appareil(s) trouvé(s).", found.len());
+        eprintln!("\n{} {}", found.len(), tr("appareil(s) trouvé(s).", "device(s) found."));
         if !found.is_empty() {
-            eprintln!("Étape suivante : regbee probe --help");
+            eprintln!("{} regbee probe --help", tr("Étape suivante :", "Next step:"));
         }
     }
     Ok(())
@@ -216,16 +220,17 @@ fn connect_raw(a: &TargetArgs) -> Result<(Client, String)> {
         let c = open_serial_client(p, a.baud, a.parity, a.stop_bits, a.unit, t).map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok((c, format!("{p} @ {} 8{}{}", a.baud, a.parity.label(), a.stop_bits)))
     } else {
-        bail!("indique une cible : --tcp, --rtu-tcp ou --serial")
+        bail!("{}", tr("indique une cible : --tcp, --rtu-tcp ou --serial", "give a target: --tcp, --rtu-tcp or --serial"))
     }
 }
 
 fn main() -> Result<()> {
+    set_lang(Lang::from_system());
     match Cli::parse().cmd {
         Cmd::Scan(ScanCmd::Net { range, port, framing, units, timeout_ms, threads, json }) => {
             let hosts = parse_hosts(&range)?;
-            let units = parse_u8_list(&units).context("--units invalide")?;
-            eprintln!("Scan de {} hôte(s), port {port}, {} adresse(s) esclave par hôte…", hosts.len(), units.len());
+            let units = parse_u8_list(&units).context(tr("--units invalide", "invalid --units"))?;
+            eprintln!("{} {} {}, port {port}, {} {}", tr("Scan de", "Scanning"), hosts.len(), tr("hôte(s)", "host(s)"), units.len(), tr("adresse(s) esclave par hôte…", "slave address(es) per host…"));
             let opt = TcpScanOptions { port, units, framing, timeout: ms(timeout_ms), threads };
             let found = scan_tcp(hosts, &opt, &print_found);
             finish(&found, json)
@@ -233,10 +238,10 @@ fn main() -> Result<()> {
         Cmd::Scan(ScanCmd::Serial { ports, bauds, parities, stop_bits, units, timeout_ms, json }) => {
             let ports = if ports.is_empty() { list_serial_ports() } else { ports };
             if ports.is_empty() {
-                bail!("aucun port série détecté (précise --ports)");
+                bail!("{}", tr("aucun port série détecté (précise --ports)", "no serial port detected (use --ports)"));
             }
-            let units = parse_u8_list(&units).context("--units invalide")?;
-            eprintln!("Scan série : {ports:?} × {bauds:?} bauds × {} parité(s) × {} adresse(s)… (peut être long)", parities.len(), units.len());
+            let units = parse_u8_list(&units).context(tr("--units invalide", "invalid --units"))?;
+            eprintln!("{} {ports:?} × {bauds:?} baud × {} {} × {} {}", tr("Scan série :", "Serial scan:"), parities.len(), tr("parité(s)", "parity(ies)"), units.len(), tr("adresse(s)… (peut être long)", "address(es)… (may take a while)"));
             let opt = SerialScanOptions { bauds, parities, stop_bits, units, timeout: ms(timeout_ms) };
             let found = scan_serial(ports, &opt, &print_found);
             finish(&found, json)
@@ -244,26 +249,26 @@ fn main() -> Result<()> {
         Cmd::Ports => {
             let p = list_serial_ports();
             if p.is_empty() {
-                println!("Aucun port série détecté.");
+                println!("{}", tr("Aucun port série détecté.", "No serial port detected."));
             }
             p.iter().for_each(|x| println!("{x}"));
             Ok(())
         }
         Cmd::Decode(a) => decode_cmd(a),
         Cmd::Verify(a) => {
-            let plan: Plan = serde_json::from_str(&std::fs::read_to_string(&a.plan).with_context(|| format!("lecture de {}", a.plan))?)
-                .context("plan de test JSON invalide")?;
+            let plan: Plan = serde_json::from_str(&std::fs::read_to_string(&a.plan).with_context(|| format!("{} {}", tr("lecture de", "reading"), a.plan))?)
+                .context(tr("plan de lecture JSON invalide", "invalid JSON read plan"))?;
             let (mut client, target) = connect(&a.target)?;
             let results = run_plan(&mut client, &plan);
             let failed = results.iter().filter(|r| !r.ok).count();
             if a.json {
                 println!("{}", serde_json::to_string_pretty(&results)?);
             } else {
-                println!("Cible : {target} (unit {})", a.target.unit);
+                println!("{} {target} (unit {})", tr("Cible :", "Target:"), a.target.unit);
                 for r in &results {
-                    println!("[{}] {:<28} @{:<5} lu={:<14} {}", if r.ok { " OK " } else { "ÉCHEC" }, r.name, r.address, r.value.clone().unwrap_or_else(|| "-".into()), if r.ok { String::new() } else { r.detail.clone() });
+                    println!("[{}] {:<28} @{:<5} {}={:<14} {}", if r.ok { " OK  " } else { tr("ÉCHEC", "FAIL ") }, r.name, r.address, tr("lu", "read"), r.value.clone().unwrap_or_else(|| "-".into()), if r.ok { String::new() } else { r.detail.clone() });
                 }
-                println!("\n{} test(s), {} réussi(s), {} échec(s).", results.len(), results.len() - failed, failed);
+                println!("\n{} {}, {} {}, {} {}", results.len(), tr("lecture(s)", "read(s)"), results.len() - failed, tr("réussie(s)", "passed"), failed, tr("échec(s).", "failed."));
             }
             if failed > 0 {
                 std::process::exit(1);
@@ -273,9 +278,12 @@ fn main() -> Result<()> {
         Cmd::Probe(a) => {
             let (mut client, target) = connect(&a.target)?;
             if a.max_address == 0 || a.max_address > 65536 {
-                bail!("--max-address doit être entre 1 et 65536");
+                bail!("{}", tr("--max-address doit être entre 1 et 65536", "--max-address must be between 1 and 65536"));
             }
-            let opt = ProbeOptions { max_address: a.max_address, delay: ms(a.delay_ms), zones: Zone::ALL.to_vec(), allow_write: a.allow_write, granularity: a.granularity };
+            if a.start_address >= a.max_address {
+                bail!("{}", tr("--start-address doit être inférieure à --max-address", "--start-address must be lower than --max-address"));
+            }
+            let opt = ProbeOptions { start_address: a.start_address, max_address: a.max_address, delay: ms(a.delay_ms), zones: Zone::ALL.to_vec(), allow_write: a.allow_write, granularity: a.granularity, control: None };
             let report = probe(&mut client, &target, &opt, &mut |m| eprintln!("  … {m}"));
             report.print_summary();
             if let Some(path) = &a.output {
@@ -283,14 +291,14 @@ fn main() -> Result<()> {
                     Fmt::Json => serde_json::to_string_pretty(&report)?,
                     Fmt::Csv => report.to_csv(),
                 };
-                std::fs::write(path, content).with_context(|| format!("écriture de {path}"))?;
-                eprintln!("\nRapport écrit dans {path}");
+                std::fs::write(path, content).with_context(|| format!("{} {path}", tr("écriture de", "writing")))?;
+                eprintln!("\n{} {path}", tr("Rapport écrit dans", "Report written to"));
             }
             Ok(())
         }
         Cmd::Sim(a) => {
-            let addr = sim::spawn(SimConfig { bind: a.bind, unit: a.unit, framing: a.framing }).context("démarrage du simulateur")?;
-            eprintln!("Simulateur à l'écoute sur {addr} (unit {}, {:?}). Ctrl+C pour arrêter.", a.unit, a.framing);
+            let addr = sim::spawn(SimConfig { bind: a.bind, unit: a.unit, framing: a.framing }).context(tr("démarrage du simulateur", "starting the simulator"))?;
+            eprintln!("{} {addr} (unit {}, {:?}). {}", tr("Simulateur à l'écoute sur", "Simulator listening on"), a.unit, a.framing, tr("Ctrl+C pour arrêter.", "Ctrl+C to stop."));
             loop {
                 std::thread::park();
             }
@@ -301,31 +309,31 @@ fn main() -> Result<()> {
 fn decode_cmd(a: DecodeArgs) -> Result<()> {
     let bytes = parse_hex(&a.hex).map_err(|e| anyhow::anyhow!(e))?;
     let frame = parse_frame(&bytes).map_err(|e| anyhow::anyhow!(e))?;
-    println!("Trame : {}", frame.kind);
+    println!("{} {}", tr("Trame :", "Frame:"), frame.kind);
     if let Some(u) = frame.unit {
-        println!("  adresse esclave : {u}");
+        println!("  {} {u}", tr("adresse esclave :", "slave address:  "));
     }
     if let Some(f) = frame.function {
-        println!("  fonction        : 0x{f:02X}");
+        println!("  {} 0x{f:02X}", tr("fonction        :", "function:       "));
     }
     if let Some(c) = frame.crc_ok {
-        println!("  CRC             : {}", if c { "valide" } else { "INVALIDE" });
+        println!("  CRC{} {}", tr("             :", ":             "), if c { tr("valide", "valid") } else { tr("INVALIDE", "INVALID") });
     }
     let regs = match frame.payload {
         Payload::Registers(r) => r,
-        Payload::Exception(c) => bail!("la trame est une réponse d'exception 0x{c:02X} ({})", regbee::protocol::exception_name(c)),
+        Payload::Exception(c) => bail!("{} 0x{c:02X} ({})", tr("la trame est une réponse d'exception", "the frame is an exception response"), regbee::protocol::exception_name(c)),
         Payload::Bits(b) => {
-            println!("  bits : {}", b.iter().map(|&x| if x { '1' } else { '0' }).collect::<String>());
+            println!("  {} {}", tr("bits            :", "bits:           "), b.iter().map(|&x| if x { '1' } else { '0' }).collect::<String>());
             return Ok(());
         }
         Payload::Request { fc, address, quantity } => {
-            println!("  requête FC{fc:02} : adresse {address}, quantité {quantity}");
+            println!("  {} FC{fc:02}{} {} {address}, {} {quantity}", tr("requête", "request"), colon(), tr("adresse", "address"), tr("quantité", "quantity"));
             return Ok(());
         }
-        Payload::Other(d) => bail!("fonction non décodable ({} octets de données)", d.len()),
+        Payload::Other(d) => bail!("{} ({} {})", tr("fonction non décodable", "function not decodable"), d.len(), tr("octets de données", "data bytes")),
     };
-    println!("  registres       : {}", regs.iter().map(|r| format!("0x{r:04X}")).collect::<Vec<_>>().join(" "));
-    let regs = regs.get(a.skip..).context("--skip dépasse le nombre de registres")?;
+    println!("  {} {}", tr("registres       :", "registers:      "), regs.iter().map(|r| format!("0x{r:04X}")).collect::<Vec<_>>().join(" "));
+    let regs = regs.get(a.skip..).context(tr("--skip dépasse le nombre de registres", "--skip is beyond the number of registers"))?;
     match a.format {
         None => {
             println!("\n{:<14}{}", "format", ["ABCD", "CDAB", "BADC", "DCBA"].map(|o| format!("{o:<24}")).concat());
@@ -337,13 +345,13 @@ fn decode_cmd(a: DecodeArgs) -> Result<()> {
         }
         Some(fmt) => {
             let v = decode(regs, fmt, a.order).map_err(|e| anyhow::anyhow!(e))?;
-            println!("\nValeur ({}, {:?}) : {v}", fmt.label(), a.order);
+            println!("\n{} ({}, {:?}){} {v}", tr("Valeur", "Value"), fmt.label(), a.order, colon());
             if let Some(exp) = &a.expect {
                 let verdict = compare(&v, exp, a.tolerance, a.scale, a.offset);
                 if verdict.is_ok() {
-                    println!("Comparaison avec « {exp} » : OK");
+                    println!("{} {exp}{} OK", tr("Comparaison avec", "Comparison with"), colon());
                 } else {
-                    println!("Comparaison avec « {exp} » : ÉCHEC : {}", verdict.message());
+                    println!("{} {exp}{} {} {}", tr("Comparaison avec", "Comparison with"), colon(), tr("ÉCHEC :", "FAILED:"), verdict.message());
                     std::process::exit(1);
                 }
             }

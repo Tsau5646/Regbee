@@ -1,23 +1,23 @@
-//! Écriture d'une valeur dans un appareil : conversion (coef./décalage/format), trame, vérification.
+//! Writing a value to a device: conversion (scale/offset/format), frame, verification.
 //!
-//! Seules les zones `holding` (FC06 / FC16) et `coil` (FC05) s'écrivent ; `input` et `discrete` sont en lecture seule.
+//! Only `holding` (FC06 / FC16) and `coil` (FC05) are writable; `input` and `discrete` are read-only.
 
-use crate::prefs::tr;
+use crate::prefs::{colon, tr};
 use crate::decode::{decode, encode, DataFormat};
 use crate::protocol::{Client, FC_WRITE_COIL, FC_WRITE_REG, FC_WRITE_REGS};
 use crate::verify::{run_check, Check};
 
-/// Ce qui sera envoyé, calculé à partir du texte saisi.
+/// What will be sent, computed from the typed text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WritePlan {
     pub fc: u8,
-    /// Adresse sur le fil.
+    /// Wire address.
     pub address: u16,
-    /// Registres à écrire (vide pour une bobine).
+    /// Registers to write (empty for a coil).
     pub regs: Vec<u16>,
-    /// Valeur de la bobine (FC05).
+    /// Coil value (FC05).
     pub bit: bool,
-    /// Valeur brute (avant coef. / décalage), pour affichage.
+    /// Raw value (before scale/offset), for display.
     pub raw: f64,
     pub notes: Vec<String>,
 }
@@ -45,13 +45,13 @@ impl WritePlan {
         }
     }
 
-    /// Même écriture avec d'autres valeurs (pour remettre l'ancienne valeur).
+    /// Same write with other values (to put the old value back).
     fn with_raw_regs(&self, raw: &[u16]) -> WritePlan {
         WritePlan { regs: raw.to_vec(), bit: raw.first().is_some_and(|v| *v != 0), ..self.clone() }
     }
 }
 
-/// Peut-on écrire dans cette ligne ?
+/// Can this row be written?
 pub fn writable(c: &Check) -> Result<(), String> {
     match c.zone.as_str() {
         "holding" | "coil" => Ok(()),
@@ -59,7 +59,7 @@ pub fn writable(c: &Check) -> Result<(), String> {
     }
 }
 
-/// Convertit le texte saisi (valeur affichée, avec coef. et décalage) en trame d'écriture.
+/// Converts the typed text (displayed value, with scale and offset) into a write frame.
 pub fn plan(c: &Check, text: &str) -> Result<WritePlan, String> {
     writable(c)?;
     let t = text.trim();
@@ -87,7 +87,7 @@ pub fn plan(c: &Check, text: &str) -> Result<WritePlan, String> {
     if !is_float {
         let r = raw.round();
         if (r - raw).abs() > 1e-9 {
-            notes.push(format!("{} : {raw} → {r}.", tr("Valeur brute arrondie", "Raw value rounded")));
+            notes.push(format!("{} {raw} → {r}.", tr("Valeur brute arrondie :", "Raw value rounded:")));
         }
         raw = r;
     }
@@ -99,7 +99,7 @@ pub fn plan(c: &Check, text: &str) -> Result<WritePlan, String> {
     Ok(WritePlan { fc, address: c.address, regs, bit: false, raw, notes })
 }
 
-/// Valeur affichée que l'on obtiendra en relisant ce qui va être écrit.
+/// Displayed value expected when reading back what will be written.
 pub fn shown_after(c: &Check, p: &WritePlan) -> String {
     if c.zone == "coil" {
         return (p.bit as u8).to_string();
@@ -110,7 +110,7 @@ pub fn shown_after(c: &Check, p: &WritePlan) -> String {
     }
 }
 
-/// Une étape du déroulé d'une écriture.
+/// One step of a write sequence.
 #[derive(Debug, Clone)]
 pub struct Step {
     pub text: String,
@@ -126,7 +126,7 @@ fn read_raw(client: &mut Client, c: &Check) -> Result<Vec<u16>, String> {
     if r.ok { Ok(r.raw) } else { Err(r.detail) }
 }
 
-/// Écrit, puis (au choix) relit pour vérifier, ou fait un test réversible : écrit, vérifie, remet l'ancienne valeur.
+/// Writes, then optionally reads back, or runs a reversible test: write, check, restore the old value.
 pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reversible: bool) -> Vec<Step> {
     let mut steps = vec![];
     let mut step = |text: String, ok: bool| steps.push(Step { text, ok });
@@ -134,7 +134,7 @@ pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reve
     let old = if reversible {
         match read_raw(client, c) {
             Ok(o) => {
-                step(format!("{} : {}", tr("Ancienne valeur lue", "Old value read"), o.iter().map(|w| format!("{w:04X}")).collect::<Vec<_>>().join(" ")), true);
+                step(format!("{} {}", tr("Ancienne valeur lue :", "Old value read:"), o.iter().map(|w| format!("{w:04X}")).collect::<Vec<_>>().join(" ")), true);
                 Some(o)
             }
             Err(e) => {
@@ -146,9 +146,9 @@ pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reve
         None
     };
     match send(client, p) {
-        Ok(()) => step(format!("{} ({}) : {}", tr("Écriture envoyée", "Write sent"), p.fc_name().split(' ').next().unwrap_or(""), tr("l'appareil a confirmé.", "the device confirmed.")), true),
+        Ok(()) => step(format!("{} ({}){} {}", tr("Écriture envoyée", "Write sent"), p.fc_name().split(' ').next().unwrap_or(""), colon(), tr("l'appareil a confirmé.", "the device confirmed.")), true),
         Err(e) => {
-            step(format!("{} : {e}", tr("Écriture refusée", "Write rejected")), false);
+            step(format!("{} {e}", tr("Écriture refusée :", "Write rejected:")), false);
             return steps;
         }
     }
@@ -156,7 +156,7 @@ pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reve
         match read_raw(client, c) {
             Ok(r) if r == expected => step(tr("Relecture : identique à la valeur écrite.", "Read-back: identical to the value written.").into(), true),
             Ok(r) => step(format!("{} {} {} {} {}", tr("Relecture :", "Read-back:"), hexw(&r), tr("au lieu de", "instead of"), hexw(&expected), tr("(l'appareil a peut-être modifié ou refusé la valeur).", "(the device may have changed or rejected the value).")), false),
-            Err(e) => step(format!("{} : {e}", tr("Relecture impossible", "Read-back failed")), false),
+            Err(e) => step(format!("{} {e}", tr("Relecture impossible :", "Read-back failed:")), false),
         }
     }
     if let Some(o) = old {
@@ -164,9 +164,9 @@ pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reve
             Ok(()) => match read_raw(client, c) {
                 Ok(r) if r == o => step(tr("Ancienne valeur remise en place et vérifiée.", "Old value restored and verified.").into(), true),
                 Ok(r) => step(format!("{} {} {} {} — {}", tr("Remise en place : relecture", "Restore: read-back"), hexw(&r), tr("au lieu de", "instead of"), hexw(&o), tr("vérifie l'appareil.", "check the device.")), false),
-                Err(e) => step(format!("{} : {e}", tr("Remise en place envoyée, relecture impossible", "Restore sent, read-back failed")), false),
+                Err(e) => step(format!("{} {e}", tr("Remise en place envoyée, relecture impossible :", "Restore sent, read-back failed:")), false),
             },
-            Err(e) => step(format!("{} : {e} — {}", tr("ÉCHEC de la remise en place de l'ancienne valeur", "FAILED to restore the old value"), tr("vérifie l'appareil.", "check the device.")), false),
+            Err(e) => step(format!("{} {e} — {}", tr("ÉCHEC de la remise en place de l'ancienne valeur :", "FAILED to restore the old value:"), tr("vérifie l'appareil.", "check the device.")), false),
         }
     }
     steps
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn plans() {
-        // 21.5 affiché, coef 0.1, décalage 0 → brut 215
+        // 21.5 displayed, scale 0.1, offset 0 → raw 215
         let c = check(DataFormat::U16, ByteOrder::Abcd, 0.1, 0.0, "holding");
         let p = plan(&c, "21,5").unwrap();
         assert_eq!(p.regs, vec![215]);
@@ -248,7 +248,7 @@ mod tests {
         let p = plan(&c, "50").unwrap();
         assert_eq!(p.fc, FC_WRITE_REGS);
         assert_eq!(p.pdu(), vec![16, 0, 10, 0, 2, 4, 0, 0, 0x42, 0x48]);
-        // arrondi signalé, hors plage refusé, zone en lecture seule refusée
+        // rounding reported, out of range rejected, read-only zone rejected
         let c = check(DataFormat::U16, ByteOrder::Abcd, 1.0, 0.0, "holding");
         assert!(!plan(&c, "3.4").unwrap().notes.is_empty());
         assert!(plan(&c, "-1").unwrap_err().contains("hors plage"));
@@ -268,13 +268,13 @@ mod tests {
         let steps = execute(&mut client, &c, &p, true, false);
         assert!(steps.iter().all(|s| s.ok), "{steps:?}");
         assert_eq!(client.read_regs(3, 10, 1).unwrap(), vec![42]);
-        // test réversible : l'ancienne valeur (42) revient
+        // reversible test: the old value (42) comes back
         let p = plan(&c, "99").unwrap();
         let steps = execute(&mut client, &c, &p, false, true);
         assert!(steps.iter().all(|s| s.ok), "{steps:?}");
         assert_eq!(steps.len(), 4);
         assert_eq!(client.read_regs(3, 10, 1).unwrap(), vec![42]);
-        // adresse inexistante : la lecture préalable échoue, rien n'est écrit
+        // unknown address: the initial read fails, nothing is written
         let c2 = Check { address: 500, ..c.clone() };
         let steps = execute(&mut client, &c2, &plan(&c2, "1").unwrap(), true, true);
         assert!(!steps[0].ok && steps.len() == 1);

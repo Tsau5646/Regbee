@@ -1,6 +1,6 @@
-//! Comparaison avant / après de valeurs lues (texte affiché → nombre quand c'est possible).
+//! Before/after comparison of read values (displayed text, compared as numbers when possible).
 
-/// Écart entre deux valeurs : différence absolue et pourcentage (absent si la valeur d'avant est nulle).
+/// Gap between two values: absolute difference and percentage (none when the old value is zero).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Delta {
     pub abs: f64,
@@ -11,14 +11,14 @@ fn num(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// Écart numérique, si les deux valeurs sont des nombres.
+/// Numeric gap, if both values are numbers.
 pub fn delta(before: &str, now: &str) -> Option<Delta> {
     let (b, n) = (num(before)?, num(now)?);
     let abs = n - b;
     Some(Delta { abs, pct: if b != 0.0 { Some(abs / b.abs() * 100.0) } else { None } })
 }
 
-/// La valeur a-t-elle changé ? Tolérance relative de 1e-6 pour les nombres, égalité du texte sinon.
+/// Relative tolerance of 1e-6 for numbers, exact text otherwise.
 pub fn changed(before: &str, now: &str) -> bool {
     match (num(before), num(now)) {
         (Some(b), Some(n)) => (n - b).abs() > 1e-6 * b.abs().max(1.0),
@@ -26,7 +26,7 @@ pub fn changed(before: &str, now: &str) -> bool {
     }
 }
 
-/// « +1.5 », « -2 », « 0 » : écart signé, sans zéros inutiles.
+/// "+1.5", "-2", "0": signed difference without trailing zeros.
 pub fn fmt_signed(v: f64) -> String {
     let s = format!("{:.6}", v);
     let s = s.trim_end_matches('0').trim_end_matches('.');

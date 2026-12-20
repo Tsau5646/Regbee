@@ -1,0 +1,17 @@
+[package]
+name = "regbee-icons"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Regenerates Regbee's icons (assets/icon) from the logo drawn by the app"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+# style.rs and aqua.rs import egui through eframe: this crate re-exports egui under that name.
+eframe = { path = "egui-as-eframe", package = "egui-as-eframe" }
+egui = { version = "=0.38.1", features = ["default_fonts"] }
+png = "0.18"
+regbee = { path = "../.." }
+
+[profile.release]
+opt-level = 3

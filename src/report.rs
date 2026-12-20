@@ -1,4 +1,4 @@
-//! Rapport d'un appareil : valeurs lues, exportables en JSON, CSV ou texte lisible.
+//! Device report: last values read, exported as JSON, CSV or plain text.
 
 use crate::prefs::tr;
 use crate::project::Device;
@@ -24,16 +24,16 @@ pub struct ReportRow {
 pub struct DeviceReport {
     pub device: String,
     pub connection: String,
-    /// Date de génération, en UTC (AAAA-MM-JJ hh:mm:ss).
+    /// Generation date, UTC (YYYY-MM-DD hh:mm:ss).
     pub generated_utc: String,
     pub rows: Vec<ReportRow>,
 }
 
-/// « 2026-12-18 07:05:09 » en UTC (sans dépendance : conversion jours → date civile).
+/// "2026-12-18 07:05:09" in UTC, without a date library.
 pub fn utc_string(t: SystemTime) -> String {
     let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    // algorithme de Howard Hinnant (days_from_civil inversé)
+    // Howard Hinnant's civil_from_days
     let z = days + 719468;
     let era = z.div_euclid(146097);
     let doe = z.rem_euclid(146097);
@@ -47,7 +47,7 @@ pub fn utc_string(t: SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// Construit le rapport à partir de la table et des dernières valeurs lues (ligne `i` ↔ résultat `i`).
+/// Builds the report from the table and the last values read (row `i` ↔ result `i`).
 pub fn build(dev: &Device, results: &[CheckResult], at: SystemTime) -> DeviceReport {
     let rows = dev
         .table
@@ -85,18 +85,18 @@ impl DeviceReport {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
-    /// CSV à point-virgule (s'ouvre directement dans Excel en français).
+    /// Semicolon-separated, as Excel expects with French and most European settings.
     pub fn to_csv(&self) -> String {
-        let mut s = String::from("nom;groupe;zone;adresse;format;valeur;unite;brut;etat;detail\n");
+        let mut s = String::from(tr("nom;groupe;zone;adresse;format;valeur;unite;brut;etat;detail\n", "name;group;zone;address;format;value;unit;raw;status;detail\n"));
         for r in &self.rows {
-            let line = [&r.name, &r.group, &r.zone, &r.address.to_string(), &r.format, &r.value, &r.unit, &r.raw, &(if r.ok { "OK" } else { "ECHEC" }).to_string(), &r.detail];
+            let line = [&r.name, &r.group, &r.zone, &r.address.to_string(), &r.format, &r.value, &r.unit, &r.raw, &(if r.ok { "OK" } else { tr("ECHEC", "FAIL") }).to_string(), &r.detail];
             s.push_str(&line.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(";"));
             s.push('\n');
         }
         s
     }
 
-    /// Texte lisible, colonnes alignées.
+    /// Plain text with aligned columns.
     pub fn to_text(&self) -> String {
         let mut s = format!("{}\n{}\n{} {} (UTC)\n\n", self.device, self.connection, tr("Généré le", "Generated on"), self.generated_utc);
         let w = self.rows.iter().map(|r| r.name.chars().count()).max().unwrap_or(4).max(4);

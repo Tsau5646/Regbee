@@ -1,8 +1,8 @@
 [package]
 name = "regbee"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2021"
-description = "Modbus register explorer: network/serial scanner, register table tester and GUI (TCP, RTU, RTU over TCP)"
+description = "Modbus register explorer, scanner and table tester (TCP, RTU, RTU over TCP)"
 default-run = "regbee"
 repository = "https://github.com/Tsau5646/Regbee"
 license = "GPL-3.0-or-later"
@@ -19,6 +19,15 @@ egui_extras = { version = "0.38", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = { version = "4", default-features = false }
+sys-locale = "0.3"
+
+# macOS: keep Regbee windows from being merged into tabs
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+
+# Windows: icon and version details in the .exe files (build.rs)
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [profile.release]
 lto = true
@@ -26,8 +35,8 @@ strip = true
 
 [features]
 default = []
-# Fenêtre graphique : cargo build --release --features gui
-gui = ["dep:eframe", "dep:rfd", "dep:egui_extras"]
+# Graphical app: cargo build --release --features gui
+gui = ["dep:eframe", "dep:rfd", "dep:egui_extras", "dep:objc2"]
 
 [[bin]]
 name = "regbee"
@@ -37,3 +46,35 @@ path = "src/main.rs"
 name = "regbee-gui"
 path = "src/bin/gui.rs"
 required-features = ["gui"]
+
+# Debian package: cargo deb (https://github.com/kornelski/cargo-deb), after
+# cargo build --release --features gui
+[package.metadata.deb]
+name = "regbee"
+maintainer = "Tsau5646 <Tsau5646@users.noreply.github.com>"
+copyright = "Tsau5646"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+Explores Modbus devices (PLC, meter, drive...): finds them on the network or on a serial \
+line, reads and decodes their registers, compares values and logs every frame. \
+Contains the graphical app (regbee-gui) and the command-line tool (regbee)."""
+section = "net"
+priority = "optional"
+depends = "$auto"
+recommends = "xdg-desktop-portal | zenity"
+features = ["gui"]
+assets = [
+    ["target/release/regbee", "usr/bin/", "755"],
+    ["target/release/regbee-gui", "usr/bin/", "755"],
+    ["packaging/linux/regbee.desktop", "usr/share/applications/", "644"],
+    ["assets/icon/regbee-16.png", "usr/share/icons/hicolor/16x16/apps/regbee.png", "644"],
+    ["assets/icon/regbee-24.png", "usr/share/icons/hicolor/24x24/apps/regbee.png", "644"],
+    ["assets/icon/regbee-32.png", "usr/share/icons/hicolor/32x32/apps/regbee.png", "644"],
+    ["assets/icon/regbee-48.png", "usr/share/icons/hicolor/48x48/apps/regbee.png", "644"],
+    ["assets/icon/regbee-64.png", "usr/share/icons/hicolor/64x64/apps/regbee.png", "644"],
+    ["assets/icon/regbee-128.png", "usr/share/icons/hicolor/128x128/apps/regbee.png", "644"],
+    ["assets/icon/regbee-256.png", "usr/share/icons/hicolor/256x256/apps/regbee.png", "644"],
+    ["assets/icon/regbee-512.png", "usr/share/icons/hicolor/512x512/apps/regbee.png", "644"],
+    ["README.md", "usr/share/doc/regbee/", "644"],
+    ["README.fr.md", "usr/share/doc/regbee/", "644"],
+]

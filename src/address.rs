@@ -1,26 +1,26 @@
-//! Saisie et affichage des adresses : Auto / Décimal / Hexadécimal / Modicon.
+//! Address input and display: Auto / Decimal / Hexadecimal / Modicon.
 //!
-//! Dans le fichier projet on ne stocke que la **zone** et l'**adresse sur le fil** (premier registre = 0).
-//! La base (0 ou 1) et la notation choisies ne servent qu'à saisir et afficher.
+//! Project files only store the **zone** and the **wire address** (first register = 0).
+//! The base (0 or 1) and the notation only affect input and display.
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AddrMode {
-    /// Devine : `0x…` = hexadécimal, 5 ou 6 chiffres Modicon (40001, 400001…) = Modicon, sinon décimal.
+    /// Guess: `0x…` = hexadecimal, 5 or 6 Modicon digits (40001, 400001…) = Modicon, otherwise decimal.
     #[default]
     Auto,
     Decimal,
     Hex,
-    /// 5 chiffres : 40001, 30001, 10001, 00001
+    /// 5 digits: 40001, 30001, 10001, 00001
     Modicon,
-    /// 6 chiffres : 400001, 300001, 100001
+    /// 6 digits: 400001, 300001, 100001
     Modicon6,
 }
 
 impl AddrMode {
-    /// Style d'écriture d'une saisie (utilisé par « Auto » pour se souvenir de la façon dont la ligne a été tapée).
+    /// How an entry was typed ("Auto" remembers it for each row).
     pub fn detect(input: &str) -> AddrMode {
         let t = input.trim().replace(['_', ' '], "");
         if t.starts_with("0x") || t.starts_with("0X") {
@@ -37,7 +37,7 @@ impl AddrMode {
 
 pub const ZONES: [&str; 4] = ["coil", "discrete", "input", "holding"];
 
-/// Préfixe Modicon à 5 chiffres de chaque zone (0xxxx, 1xxxx, 3xxxx, 4xxxx).
+/// 5-digit Modicon prefix of each zone (0xxxx, 1xxxx, 3xxxx, 4xxxx).
 fn modicon_base(zone: &str) -> Option<u32> {
     Some(match zone {
         "coil" => 1,
@@ -48,7 +48,7 @@ fn modicon_base(zone: &str) -> Option<u32> {
     })
 }
 
-/// Zone et adresse fil d'un nombre Modicon (5 ou 6 chiffres). `None` si ce n'en est pas un.
+/// Zone and wire address of a Modicon number (5 or 6 digits), `None` if it is not one.
 pub fn from_modicon(n: u32) -> Option<(&'static str, u32)> {
     match n {
         400001..=465536 => Some(("holding", n - 400001)),
@@ -62,20 +62,20 @@ pub fn from_modicon(n: u32) -> Option<(&'static str, u32)> {
     }
 }
 
-/// Lit une adresse saisie. `zone` = zone par défaut (utilisée quand la notation n'en donne pas).
-/// `base` : 0 ou 1 (en base 1, « 1 » désigne le premier registre ; s'applique aux notations décimale/hex).
-/// Renvoie (zone, adresse sur le fil).
+/// Parses a typed address. `zone` is the default zone, used when the notation gives none.
+/// `base`: 0 or 1 (with base 1, "1" is the first register; applies to decimal and hex).
+/// Returns (zone, wire address).
 pub fn parse_address(input: &str, mode: AddrMode, zone: &str, base: u8) -> Result<(String, u16), String> {
     let t = input.trim().replace(['_', ' '], "");
     if t.is_empty() {
         return Err(crate::prefs::tr("adresse vide", "empty address").into());
     }
     let is_hex = |s: &str| s.starts_with("0x") || s.starts_with("0X");
-    let hex = |s: &str| u32::from_str_radix(&s[2..], 16).map_err(|_| format!("{} « {input} »", crate::prefs::tr("hexadécimal invalide", "invalid hexadecimal")));
-    let dec = |s: &str| s.parse::<u32>().map_err(|_| format!("{} « {input} »", crate::prefs::tr("nombre invalide", "invalid number")));
+    let hex = |s: &str| u32::from_str_radix(&s[2..], 16).map_err(|_| format!("{} {}", crate::prefs::tr("hexadécimal invalide", "invalid hexadecimal"), crate::prefs::quoted(input)));
+    let dec = |s: &str| s.parse::<u32>().map_err(|_| format!("{} {}", crate::prefs::tr("nombre invalide", "invalid number"), crate::prefs::quoted(input)));
     let mode = match mode {
         AddrMode::Auto if is_hex(&t) => AddrMode::Hex,
-        // en Auto, 5 ou 6 chiffres commençant par 0/1/3/4 sont lus comme Modicon (« 40001 »)
+        // in Auto, 5 or 6 digits that form a Modicon number are read as Modicon ("40001")
         AddrMode::Auto if t.len() >= 5 && t.chars().all(|c| c.is_ascii_digit()) && from_modicon(dec(&t)?).is_some() => AddrMode::Modicon,
         AddrMode::Auto => AddrMode::Decimal,
         m => m,
@@ -86,17 +86,17 @@ pub fn parse_address(input: &str, mode: AddrMode, zone: &str, base: u8) -> Resul
     };
     match mode {
         AddrMode::Decimal => finish(zone, dec(&t)?),
-        AddrMode::Hex => finish(zone, if is_hex(&t) { hex(&t)? } else { u32::from_str_radix(&t, 16).map_err(|_| format!("{} « {input} »", crate::prefs::tr("hexadécimal invalide", "invalid hexadecimal")))? }),
+        AddrMode::Hex => finish(zone, if is_hex(&t) { hex(&t)? } else { u32::from_str_radix(&t, 16).map_err(|_| format!("{} {}", crate::prefs::tr("hexadécimal invalide", "invalid hexadecimal"), crate::prefs::quoted(input)))? }),
         AddrMode::Modicon | AddrMode::Modicon6 => {
-            // Modicon : le premier registre est toujours le n° 1 de la zone, quelle que soit la base choisie.
-            let (z, off) = from_modicon(dec(&t)?).ok_or_else(|| format!("« {input} » {} (0xxxx, 1xxxx, 3xxxx, 4xxxx)", crate::prefs::tr("n'est pas une adresse Modicon", "is not a Modicon address")))?;
+            // Modicon: the first register is always number 1 of the zone, whatever the base.
+            let (z, off) = from_modicon(dec(&t)?).ok_or_else(|| format!("{} {} (0xxxx, 1xxxx, 3xxxx, 4xxxx)", crate::prefs::quoted(input), crate::prefs::tr("n'est pas une adresse Modicon", "is not a Modicon address")))?;
             u16::try_from(off).map(|a| (z.to_string(), a)).map_err(|_| crate::prefs::tr("adresse hors limites", "address out of range").to_string())
         }
         AddrMode::Auto => unreachable!(),
     }
 }
 
-/// Affiche une adresse fil dans la notation demandée (Auto = décimal).
+/// Formats a wire address in the given notation (Auto = decimal).
 pub fn format_address(zone: &str, wire: u16, mode: AddrMode, base: u8) -> String {
     match mode {
         AddrMode::Auto | AddrMode::Decimal => (wire as u32 + base as u32).to_string(),
@@ -110,7 +110,7 @@ pub fn format_address(zone: &str, wire: u16, mode: AddrMode, base: u8) -> String
         },
         AddrMode::Modicon => match modicon_base(zone) {
             Some(b) if wire < 9999 => format!("{:05}", b + wire as u32),
-            // 6 chiffres : 1xxxxx, 3xxxxx, 4xxxxx (pas de forme 6 chiffres sans ambiguïté pour les coils : décimal)
+            // 6 digits: 1xxxxx, 3xxxxx, 4xxxxx (coils have no unambiguous 6-digit form: decimal)
             Some(b) if zone != "coil" => format!("{}", (b - 1) / 10000 * 100000 + 1 + wire as u32),
             _ => (wire as u32 + base as u32).to_string(),
         },
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(parse_address("FF", Hex, "holding", 0).unwrap(), ("holding".into(), 255));
         assert_eq!(parse_address("10001", Modicon, "holding", 1).unwrap(), ("discrete".into(), 0));
         assert_eq!(parse_address("00001", Modicon, "holding", 0).unwrap(), ("coil".into(), 0));
-        assert!(parse_address("0", Decimal, "holding", 1).is_err(), "base 1 : 0 n'existe pas");
+        assert!(parse_address("0", Decimal, "holding", 1).is_err(), "base 1: 0 does not exist");
         assert!(parse_address("70000", Decimal, "holding", 0).is_err());
         assert!(parse_address("zz", Auto, "holding", 0).is_err());
         assert!(parse_address("20000", Modicon, "holding", 0).is_err());

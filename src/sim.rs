@@ -1,4 +1,4 @@
-//! Petit appareil Modbus simulé (TCP ou RTU over TCP) pour tester sans matériel.
+//! Small simulated Modbus device (TCP or RTU over TCP) for testing without hardware.
 
 use crate::protocol::crc16;
 use crate::transport::{crc_ok, Framing};
@@ -135,7 +135,7 @@ fn serve_tcp(mut s: TcpStream, st: Arc<Mutex<State>>, unit: u8) -> std::io::Resu
         let mut pdu = vec![0u8; len - 1];
         s.read_exact(&mut pdu)?;
         if hdr[6] != unit {
-            continue; // silence : comme un esclave absent
+            continue; // silent, like an absent slave
         }
         let resp = handle(&st, &pdu);
         let mut out = hdr[..4].to_vec();
@@ -148,7 +148,7 @@ fn serve_tcp(mut s: TcpStream, st: Arc<Mutex<State>>, unit: u8) -> std::io::Resu
 
 fn serve_rtu(mut s: TcpStream, st: Arc<Mutex<State>>, unit: u8) -> std::io::Result<()> {
     loop {
-        // Les requêtes ont les mêmes longueurs que les réponses pour FC 1-6 ; 0x2B = 7 octets.
+        // FC 1-6 requests are 8 bytes (address, 5-byte PDU, CRC), 0x2B is 7; FC16 is not handled here.
         let mut buf = Vec::new();
         let mut b = [0u8; 1];
         let mut need = 2usize;
@@ -174,7 +174,7 @@ fn serve_rtu(mut s: TcpStream, st: Arc<Mutex<State>>, unit: u8) -> std::io::Resu
     }
 }
 
-/// Démarre le simulateur en arrière-plan et renvoie l'adresse d'écoute réelle.
+/// Starts the simulator in the background and returns the actual listening address.
 pub fn spawn(cfg: SimConfig) -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind(&cfg.bind)?;
     let addr = listener.local_addr()?;

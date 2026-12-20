@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Regbee
+GenericName=Modbus explorer
+GenericName[fr]=Explorateur Modbus
+Comment=Find Modbus devices, read and decode their registers
+Comment[fr]=Trouve les appareils Modbus, lit et décode leurs registres
+Exec=regbee-gui
+Icon=regbee
+Terminal=false
+Categories=Development;
+Keywords=Modbus;PLC;RS-485;RTU;SCADA;
+Keywords[fr]=Modbus;automate;RS-485;RTU;SCADA;
+StartupWMClass=regbee

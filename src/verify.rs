@@ -1,4 +1,4 @@
-//! Plan de test : relire des registres sur l'appareil et vérifier qu'ils valent ce qui est attendu.
+//! Read plan: read each register of a table and decode its value.
 
 use crate::decode::{decode, ByteOrder, DataFormat};
 use crate::protocol::{Client, FC_READ_COILS, FC_READ_DISCRETE, FC_READ_HOLDING, FC_READ_INPUT};
@@ -11,29 +11,32 @@ fn one() -> f64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Check {
     pub name: String,
-    /// "holding" (FC03, défaut), "input" (FC04), "coil" (FC01) ou "discrete" (FC02)
+    /// "holding" (FC03, default), "input" (FC04), "coil" (FC01) or "discrete" (FC02)
     #[serde(default = "default_zone")]
     pub zone: String,
     pub address: u16,
     pub format: DataFormat,
     #[serde(default = "default_order")]
     pub order: ByteOrder,
-    /// Nombre de registres à lire (obligatoire pour ascii/hex, sinon déduit du format)
+    /// Registers to read (required for ascii/hex, otherwise derived from the format)
     #[serde(default)]
     pub count: Option<u16>,
     #[serde(default = "one")]
     pub scale: f64,
     #[serde(default)]
     pub offset: f64,
-    /// Nom du groupe (vide = sans groupe). Les groupes (nom + couleur) sont déclarés dans l'appareil.
+    /// Group name (empty = no group). Groups (name + colour) are declared on the device.
     #[serde(default)]
     pub group: String,
-    /// Façon dont l'adresse a été saisie (sert au mode d'affichage « Auto »).
+    /// How the address was typed (used by the "Auto" display mode).
     #[serde(default)]
     pub addr_style: crate::address::AddrMode,
-    /// Unité affichée après la valeur (V, A, °C…).
+    /// Unit shown after the value (V, A, °C…).
     #[serde(default)]
     pub unit: String,
+    /// Show the value as bits (digital inputs/outputs packed in a register).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bits: bool,
 }
 
 fn default_zone() -> String {
@@ -90,7 +93,7 @@ pub fn run_check(c: &mut Client, ch: &Check) -> CheckResult {
     };
     let raw = match read {
         Ok(r) => r,
-        Err(e) => return fail(vec![], None, format!("{} : {e}", crate::prefs::tr("lecture impossible", "read failed"))),
+        Err(e) => return fail(vec![], None, format!("{} {e}", crate::prefs::tr("lecture impossible :", "read failed:"))),
     };
     let fmt = if ch.is_bit_zone() { DataFormat::U16 } else { ch.format };
     let v = match decode(&raw, fmt, ch.order) {

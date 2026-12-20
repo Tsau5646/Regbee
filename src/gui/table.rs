@@ -1,6 +1,7 @@
-//! Table d'échange d'un appareil : colonnes redimensionnables, lignes colorées par groupe,
-//! colonne d'actions fixe à droite.
+//! Exchange table of a device: resizable columns, rows tinted by group, fixed actions column on
+//! the right.
 
+use crate::aqua::{AquaUi, Gel};
 use eframe::egui::{self, pos2, Color32, Rect, RichText, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use regbee::address::{format_address, parse_address, AddrMode};
@@ -25,12 +26,12 @@ pub const ROW_H: f32 = 28.0;
 const HEAD_H: f32 = 26.0;
 const ACT_W: f32 = 100.0;
 
-/// Palette proposée pour les nouveaux groupes.
+/// Colours offered for new groups.
 pub const GROUP_COLORS: [[u8; 3]; 8] = [
     [66, 133, 244], [52, 168, 83], [251, 188, 5], [234, 67, 53], [171, 71, 188], [0, 172, 193], [255, 112, 67], [141, 110, 99],
 ];
 
-// ------------------------------------------------------------------ type × taille
+// ------------------------------------------------------------------ type × size
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -70,7 +71,7 @@ pub fn kind_size(f: DataFormat) -> (Kind, Size) {
     }
 }
 
-/// Format correspondant ; `None` si la combinaison n'existe pas (ex. flottant 16 bits).
+/// Matching format; `None` if the combination does not exist (e.g. 16-bit float).
 pub fn make_format(k: Kind, s: Size) -> Option<DataFormat> {
     use DataFormat::*;
     Some(match (k, s) {
@@ -92,7 +93,7 @@ pub fn make_format(k: Kind, s: Size) -> Option<DataFormat> {
     })
 }
 
-/// Change le type en gardant une taille valide (flottant : 32 ou 64 bits seulement).
+/// Changes the type while keeping a valid size (float: 32 or 64 bits only).
 fn with_kind(f: DataFormat, k: Kind) -> DataFormat {
     let (_, s) = kind_size(f);
     make_format(k, s).or_else(|| make_format(k, Size::B32)).unwrap_or(f)
@@ -118,16 +119,16 @@ fn size_label(s: Size, lang: Lang) -> &'static str {
     }
 }
 
-pub fn zone_label(z: &str, lang: Lang) -> &'static str {
+pub fn zone_label(z: &str) -> &'static str {
     match z {
         "input" => "Input (FC04)",
         "coil" => "Coil (FC01)",
-        "discrete" => lang.pick("Discrete (FC02)", "Discrete (FC02)"),
+        "discrete" => "Discrete (FC02)",
         _ => "Holding (FC03)",
     }
 }
 
-// ------------------------------------------------------------------ colonnes
+// ------------------------------------------------------------------ columns
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Col {
@@ -135,6 +136,7 @@ enum Col {
     Name,
     Zone,
     Addr,
+    Signal,
     Kind,
     Size,
     Order,
@@ -153,12 +155,13 @@ impl Col {
             Col::Name => 160.0,
             Col::Zone => 140.0,
             Col::Addr => 96.0,
+            Col::Signal => 118.0,
             Col::Kind => 108.0,
             Col::Size => 120.0,
             Col::Order => 86.0,
             Col::Coef | Col::Offset => 66.0,
             Col::Group => 100.0,
-            Col::Value => 120.0,
+            Col::Value => 150.0,
             Col::Unit => 64.0,
             Col::Raw => 120.0,
         }
@@ -170,6 +173,7 @@ impl Col {
             Col::Name => lang.pick("Nom", "Name"),
             Col::Zone => "Zone",
             Col::Addr => lang.pick("Adresse", "Address"),
+            Col::Signal => "Signal",
             Col::Kind => "Type",
             Col::Size => lang.pick("Taille", "Size"),
             Col::Order => lang.pick("Ordre", "Order"),
@@ -183,7 +187,7 @@ impl Col {
     }
 }
 
-/// Nom d'une colonne optionnelle (pour la note « colonnes vides masquées »).
+/// Name of an optional column (for the "empty columns hidden" note).
 pub fn col_name(key: &str, lang: Lang) -> &'static str {
     match key {
         "scale" => lang.pick("Coef./décalage", "Scale/offset"),
@@ -192,8 +196,8 @@ pub fn col_name(key: &str, lang: Lang) -> &'static str {
     }
 }
 
-/// Colonnes à afficher selon le mode, puis retrait des colonnes vides si demandé.
-/// Renvoie aussi la liste des colonnes masquées parce que vides (`"scale"`, `"unit"`, `"raw"`).
+/// Columns to show for the mode, minus the empty ones if asked. Also returns the columns hidden
+/// because they are empty (`"scale"`, `"unit"`, `"raw"`).
 pub fn resolve_cols(mode: UiMode, custom: &Cols, hide_empty: bool, dev: &Device, results: &[CheckResult]) -> (Cols, Vec<&'static str>) {
     let mut c = match mode {
         UiMode::Expert => Cols::ALL,
@@ -210,7 +214,7 @@ pub fn resolve_cols(mode: UiMode, custom: &Cols, hide_empty: bool, dev: &Device,
             c.unit = false;
             hidden.push("unit");
         }
-        // « brut » n'est vide que si l'appareil a été lu et n'a rien renvoyé
+        // "raw" is only empty if the device was read and returned nothing
         if c.raw && !results.is_empty() && results.iter().all(|r| r.raw.is_empty()) {
             c.raw = false;
             hidden.push("raw");
@@ -227,6 +231,8 @@ fn column_list(c: &Cols, mode: UiMode) -> Vec<Col> {
     if c.addr {
         v.push(Col::Addr);
     }
+    // digital / analog: always shown, it is the most telling choice for the user
+    v.push(Col::Signal);
     if c.fmt {
         v.extend([Col::Kind, Col::Size, Col::Order]);
     }
@@ -246,60 +252,95 @@ fn column_list(c: &Cols, mode: UiMode) -> Vec<Col> {
     v
 }
 
+/// Digital / analog choice. Digital = the value is a word of on/off inputs / outputs: it is shown
+/// as bits in the Value column (16-bit integer format if needed).
+fn signal_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, lang: Lang) {
+    let analog = lang.pick("Analogique", "Analog");
+    let tor = lang.pick("TOR (bits)", "Digital (bits)");
+    if c.is_bit_zone() {
+        // coils / discrete inputs: one bit per address, already on/off
+        ui.add_enabled(false, egui::Label::new(tor)).on_disabled_hover_text(lang.pick("Zone bobines / entrées TOR : chaque adresse est déjà un bit.", "Coil / discrete input zone: each address is already a bit."));
+        return;
+    }
+    egui::ComboBox::from_id_salt(("signal", dev_id, i)).selected_text(if c.bits { tor } else { analog }).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
+        if ui.choice_label(!c.bits, analog).on_hover_text(lang.pick("Mesure, consigne… : affichée en nombre", "Measurement, setpoint…: shown as a number")).clicked() {
+            c.bits = false;
+        }
+        if ui.choice_label(c.bits, tor).on_hover_text(lang.pick("Mot d'entrées / sorties TOR : chaque bit affiché en case (vert = 1)", "Word of digital inputs / outputs: each bit shown as a box (green = 1)")).clicked() {
+            c.bits = true;
+            // the bit view needs an 8- to 32-bit integer
+            if !matches!(regbee::conv::int_layout(c.format), Some((b, _)) if b <= 32) {
+                c.format = DataFormat::U16;
+            }
+        }
+    });
+}
+
 // ------------------------------------------------------------------ table
 
 pub struct TableOpts<'a> {
     pub lang: Lang,
     pub addr_mode: AddrMode,
-    /// Change pour remettre les largeurs de colonnes à zéro.
+    /// Changes to reset the column widths.
     pub width_gen: u32,
     pub results: &'a [CheckResult],
     pub cols: Cols,
     pub mode: UiMode,
-    /// Ligne épinglée pour la comparaison (une entrée par ligne).
+    /// Row pinned for the comparison (one entry per row).
     pub pinned: &'a [bool],
-    /// Lignes dont la valeur a changé depuis le point figé : ligne → valeur d'avant.
+    /// Rows whose value changed since the frozen point: row → previous value.
     pub changed: &'a std::collections::HashMap<usize, String>,
-    /// L'écriture est-elle activée pour cet appareil ? (colore le bouton ✎)
+    /// Is writing enabled for this device? (colours the write button)
     pub write_on: bool,
 }
 
 pub struct TableOut {
     pub remove: Option<usize>,
-    /// Ligne dont l'étoile a été cliquée.
+    /// Row whose star was clicked.
     pub toggle_pin: Option<usize>,
-    /// Ligne dont le bouton ✎ (écrire) a été cliqué.
+    /// Row whose write button was clicked.
     pub write_row: Option<usize>,
-    /// (ligne déplacée, ligne visée) après un glisser-déposer
+    /// (moved row, target row) after a drag and drop
     pub moved: Option<(usize, usize)>,
-    /// Ligne dont la valeur brute a été cliquée (ouvre le tableau des lectures).
+    /// Row whose raw value was clicked (opens the readings table).
     pub open_raw: Option<usize>,
 }
 
-/// Dessine la table. Les modifications sont faites directement dans `dev`.
+/// Draws the table. Edits are made directly in `dev`.
 pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut {
     let lang = o.lang;
     let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None };
     let base = dev.conn.address_base.min(1);
     let dev_id = dev.id;
     let cols = column_list(&o.cols, o.mode);
-    // les largeurs mémorisées dépendent de la liste de colonnes : une autre liste repart de zéro
-    let sig: u32 = cols.iter().fold(0, |a, c| a * 31 + *c as u32 + 1);
+    // the stored widths depend on the column list: another list starts afresh
+    let sig: u32 = cols.iter().fold(0, |a, c| a.wrapping_mul(31).wrapping_add(*c as u32 + 1));
 
     let mut full = ui.available_rect_before_wrap();
-    // le contenu au-dessus peut être plus large que la fenêtre : on reste dans la zone visible
+    // the content above may be wider than the window: stay in the visible area
     full = full.intersect(ui.clip_rect());
     let act_w = ACT_W + 28.0 + if o.mode == UiMode::Simple { 0.0 } else { 26.0 };
     let split = (full.max.x - act_w).max(full.min.x + 100.0);
-    let left = Rect::from_min_max(full.min, pos2(split, full.max.y));
-    let right = Rect::from_min_max(pos2(split, full.min.y), full.max);
+    // content inside the one-pixel frame: the horizontal scroll bar stays inside
+    let inner = full.shrink(1.0);
+    let left = Rect::from_min_max(inner.min, pos2(split, inner.max.y));
+    let right = Rect::from_min_max(pos2(split, inner.min.y), inner.max);
     let mut lui = ui.new_child(UiBuilder::new().max_rect(left));
     let mut rui = ui.new_child(UiBuilder::new().max_rect(right));
     ui.advance_cursor_after_rect(full);
 
-    // bande grise continue de la colonne d'actions
-    let band = ui.visuals().widgets.inactive.weak_bg_fill;
-    ui.painter().rect_filled(right, 0.0, band);
+    // list look: list background, gradient header, striped rows
+    let pal = crate::style::pal();
+    ui.painter().rect_filled(full, 0.0, ui.visuals().extreme_bg_color);
+    let head = Rect::from_min_size(inner.min, egui::vec2(inner.width(), HEAD_H));
+    let (h_top, h_bottom, h_line) = pal.list_head;
+    let head_segs = [(0.0, h_top, 1.0, h_bottom)];
+    ui.painter().add(egui::Shape::mesh(crate::aqua::gradient_mesh(head, 0.0, &head_segs)));
+    ui.painter().hline(head.x_range(), head.bottom() - 0.5, egui::Stroke::new(1.0, h_line));
+    // the frame is painted over the content, at the end
+    let frame = full;
+
+    // line before the actions column (its background is the list's)
     ui.painter().vline(right.min.x, right.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
 
     let n = dev.table.len();
@@ -311,7 +352,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
         let accent = ui.visuals().selection.bg_fill;
         let mut tb = TableBuilder::new(ui)
             .id_salt(("regbee-table", dev_id, o.width_gen, sig))
-            .striped(false)
+            .striped(true)
             .resizable(true)
             .sense(egui::Sense::hover())
             .auto_shrink([false, false])
@@ -343,27 +384,15 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     let (kind, size) = kind_size(c.format);
                     let multi = numeric && c.format.regs().map(|n| n > 1).unwrap_or(true);
                     let num_val = numeric && !matches!(kind, Kind::Text | Kind::Hex);
-                    // le fond est peint dans chaque cellule (les colonnes sont séparées par un petit espace)
+                    // the background is painted in each cell (columns are separated by a small gap)
                     let changed = o.changed.get(&i);
-                    let paint = |ui: &mut egui::Ui, first: bool| {
-                        if changed.is_some() {
-                            let rect = ui.max_rect().expand2(egui::vec2(4.0, 1.0));
-                            ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(245, 158, 11, 60));
-                        }
-                        if let Some(col) = tint {
-                            let rect = ui.max_rect().expand2(egui::vec2(4.0, 1.0));
-                            ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 38));
-                            if first {
-                                ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height())), 0.0, col);
-                            }
-                        }
-                    };
+                    let paint = |ui: &mut egui::Ui, first: bool| paint_row_tint(ui, changed.is_some(), tint, first);
                     for col in &cols {
                         row.col(|ui| {
                             paint(ui, *col == Col::Status);
                             match col {
                                 Col::Status => {
-                                    // poignée de glisser-déposer + état de la lecture
+                                    // drag handle + read status
                                     ui.add_space(6.0);
                                     let hid = ui.make_persistent_id(("drag", dev_id, i));
                                     ui.dnd_drag_source(hid, i, |ui| {
@@ -385,18 +414,19 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                     ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(f32::INFINITY));
                                 }
                                 Col::Zone => {
-                                    egui::ComboBox::from_id_salt(("zone", dev_id, i)).selected_text(zone_label(&c.zone, lang)).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
+                                    egui::ComboBox::from_id_salt(("zone", dev_id, i)).selected_text(zone_label(&c.zone)).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
                                         for z in ["holding", "input", "coil", "discrete"] {
-                                            ui.selectable_value(&mut c.zone, z.to_string(), zone_label(z, lang));
+                                            ui.choice_value(&mut c.zone, z.to_string(), zone_label(z));
                                         }
                                     });
                                 }
                                 Col::Addr => address_cell(ui, c, dev_id, i, o.addr_mode, base, lang),
+                                Col::Signal => signal_cell(ui, c, dev_id, i, lang),
                                 Col::Kind => {
                                     ui.add_enabled_ui(numeric, |ui| {
                                         egui::ComboBox::from_id_salt(("kind", dev_id, i)).selected_text(kind_label(kind, lang)).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
                                             for k in [Kind::Unsigned, Kind::Signed, Kind::Float, Kind::Text, Kind::Hex] {
-                                                if ui.selectable_label(k == kind, kind_label(k, lang)).clicked() {
+                                                if ui.choice_label(k == kind, kind_label(k, lang)).clicked() {
                                                     c.format = with_kind(c.format, k);
                                                 }
                                             }
@@ -414,10 +444,10 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                         ui.add_enabled_ui(numeric, |ui| {
                                             egui::ComboBox::from_id_salt(("size", dev_id, i)).selected_text(size_label(size, lang)).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
                                                 for s in [Size::B8Hi, Size::B8Lo, Size::B16, Size::B32, Size::B64] {
-                                                    // combinaison impossible (flottant 8/16 bits) : grisée
+                                                    // impossible combination (8/16-bit float): greyed out
                                                     let ok = make_format(kind, s).is_some();
                                                     ui.add_enabled_ui(ok, |ui| {
-                                                        if ui.selectable_label(s == size, size_label(s, lang)).clicked() {
+                                                        if ui.choice_label(s == size, size_label(s, lang)).clicked() {
                                                             if let Some(f) = make_format(kind, s) {
                                                                 c.format = f;
                                                             }
@@ -432,7 +462,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                     ui.add_enabled_ui(multi, |ui| {
                                         egui::ComboBox::from_id_salt(("ord", dev_id, i)).selected_text(format!("{:?}", c.order).to_uppercase()).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
                                             for ob in ByteOrder::ALL {
-                                                ui.selectable_value(&mut c.order, ob, ob.label());
+                                                ui.choice_value(&mut c.order, ob, ob.label());
                                             }
                                         });
                                     });
@@ -446,23 +476,31 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 Col::Group => {
                                     let shown = if c.group.is_empty() { lang.pick("(aucun)", "(none)").to_string() } else { c.group.clone() };
                                     egui::ComboBox::from_id_salt(("grp", dev_id, i)).selected_text(shown).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
-                                        if ui.selectable_label(c.group.is_empty(), lang.pick("(aucun)", "(none)")).clicked() {
+                                        if ui.choice_label(c.group.is_empty(), lang.pick("(aucun)", "(none)")).clicked() {
                                             c.group.clear();
                                         }
                                         for g in &groups {
                                             let gc = Color32::from_rgb(g.color[0], g.color[1], g.color[2]);
-                                            if ui.selectable_label(c.group == g.name, RichText::new(format!("● {}", g.name)).color(gc)).clicked() {
+                                            if ui.choice_label(c.group == g.name, RichText::new(format!("● {}", g.name)).color(gc)).clicked() {
                                                 c.group = g.name.clone();
                                             }
                                         }
                                     });
                                 }
                                 Col::Value => {
-                                    match r {
-                                        Some(r) if r.ok => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "lisible".into())).strong().size(15.0).color(green())),
-                                        Some(r) => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "—".into())).strong().size(15.0).color(red())),
-                                        None => ui.label(RichText::new("—").color(grey())),
-                                    };
+                                    // row shown as bits (digital I/O in a register): strip of boxes
+                                    let strip = r.filter(|r| r.ok && c.bits).and_then(|r| regbee::conv::logical_from_regs(&r.raw, c.format, c.order).map(|l| (l, regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16)))).filter(|(_, b)| *b <= 32);
+                                    if let Some((l, b)) = strip {
+                                        if crate::bits::strip(ui, l, b).clicked() {
+                                            out.open_raw = Some(i);
+                                        }
+                                    } else {
+                                        match r {
+                                            Some(r) if r.ok => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| lang.pick("lisible", "readable").into())).strong().size(15.0).color(green())),
+                                            Some(r) => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "—".into())).strong().size(15.0).color(red())),
+                                            None => ui.label(RichText::new("—").color(grey())),
+                                        };
+                                    }
                                     if let Some(b) = changed {
                                         ui.label(RichText::new(format!("{} {b}", lang.pick("avant :", "before:"))).small().color(orange()));
                                     }
@@ -485,7 +523,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                             }
                         });
                     }
-                    // glisser-déposer : repère d'insertion sur la ligne visée, déplacement au relâchement
+                    // drag and drop: insertion mark on the target row, move on release
                     let rr = row.response();
                     if let Some(from) = rr.dnd_release_payload::<usize>() {
                         out.moved = Some((*from, i));
@@ -498,10 +536,11 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
         offset_y = res.state.clamped_offset().y;
     });
 
-    // Colonne d'actions : même hauteur de ligne, décalage vertical recopié de la table de gauche.
+    // Actions column: same row height, vertical offset copied from the table on the left.
     rui.scope(|ui| {
         TableBuilder::new(ui)
             .id_salt(("regbee-actions", dev_id))
+            .striped(true)
             .auto_shrink([false, false])
             .vertical_scroll_offset(offset_y)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -515,18 +554,23 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             .body(|body| {
                 body.rows(ROW_H, n, |mut row| {
                     let i = row.index();
+                    // same tint as the rest of the row (group, changed value)
+                    let tint = group_color_fn(&groups, &dev.table[i]);
+                    let changed = o.changed.contains_key(&i);
                     row.col(|ui| {
+                        paint_row_tint(ui, changed, tint, false);
                         ui.horizontal(|ui| {
                             if o.mode != UiMode::Simple {
                                 let on = o.pinned.get(i).copied().unwrap_or(false);
                                 let tip = if on { lang.pick("Retirer de la comparaison", "Remove from the comparison") } else { lang.pick("Ajouter à la comparaison (avec d'autres lignes, même d'autres appareils)", "Add to the comparison (with other rows, even from other devices)") };
                                 let star = if on { RichText::new("★").color(orange()) } else { RichText::new("☆").color(grey()) };
-                                if ui.small_button(star).on_hover_text(tip).clicked() {
+                                if ui.gel_small(star).on_hover_text(tip).clicked() {
                                     out.toggle_pin = Some(i);
                                 }
                             }
                             let can_write = regbee::write::writable(&dev.table[i]).is_ok();
-                            let wcol = if !can_write { grey() } else if o.write_on { red() } else { crate::style::pal().accent };
+                            // neutral until writing is enabled, red gel afterwards
+                            let armed = can_write && o.write_on;
                             let wtip = if !can_write {
                                 lang.pick("Lecture seule : cette zone ne peut pas être écrite", "Read-only: this zone cannot be written")
                             } else if o.write_on {
@@ -534,10 +578,12 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                             } else {
                                 lang.pick("Écrire une valeur (l'écriture sera à activer une fois pour cet appareil)", "Write a value (writing must be enabled once for this device)")
                             };
-                            if ui.add_enabled(can_write, egui::Button::new(RichText::new(lang.pick("Écrire", "Write")).color(wcol).size(12.0)).small().fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, wcol))).on_hover_text(wtip).on_disabled_hover_text(wtip).clicked() {
+                            let wtext = RichText::new(lang.pick("Écrire", "Write")).size(12.0);
+                            let wbtn = if armed { Gel::new(wtext).small().stop() } else { Gel::new(wtext.color(if can_write { pal.ink } else { grey() })).small() };
+                            if ui.add_enabled(can_write, wbtn).on_hover_text(wtip).on_disabled_hover_text(wtip).clicked() {
                                 out.write_row = Some(i);
                             }
-                            if ui.small_button("×").on_hover_text(lang.pick("Supprimer la ligne", "Delete row")).clicked() {
+                            if ui.gel_small(RichText::new("×").color(red())).on_hover_text(lang.pick("Supprimer la ligne", "Delete row")).clicked() {
                                 out.remove = Some(i);
                             }
                         });
@@ -545,7 +591,24 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                 });
             });
     });
+    // frame over the content: nothing spills over the border
+    ui.painter().rect_stroke(frame, 0.0, egui::Stroke::new(1.0, pal.frame), egui::StrokeKind::Inside);
     out
+}
+
+/// Cell background from the row state: pale orange if the value just changed, otherwise the group
+/// tint (with a solid bar in the group colour on the first cell).
+fn paint_row_tint(ui: &egui::Ui, changed: bool, group: Option<Color32>, first: bool) {
+    let rect = ui.max_rect().expand2(egui::vec2(4.0, 1.0));
+    if changed {
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(245, 158, 11, 60));
+    }
+    if let Some(col) = group {
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 38));
+        if first {
+            ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height())), 0.0, col);
+        }
+    }
 }
 
 fn group_color_fn(groups: &[Group], c: &Check) -> Option<Color32> {
@@ -555,10 +618,10 @@ fn group_color_fn(groups: &[Group], c: &Check) -> Option<Color32> {
     groups.iter().find(|g| g.name == c.group).map(|g| Color32::from_rgb(g.color[0], g.color[1], g.color[2]))
 }
 
-/// Saisie d'adresse : le texte tapé est conservé tant que la cellule a le focus.
+/// Address entry: the typed text is kept while the cell has focus.
 fn address_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, mode: AddrMode, base: u8, lang: Lang) {
     let eid = ui.make_persistent_id(("addr", dev_id, i));
-    // En « Auto », chaque ligne garde le style dans lequel elle a été saisie (décimal par défaut).
+    // In "Auto", each row keeps the style it was typed in (decimal by default).
     let eff = if mode == AddrMode::Auto { if c.addr_style == AddrMode::Auto { AddrMode::Decimal } else { c.addr_style } } else { mode };
     let shown = format_address(&c.zone, c.address, eff, base);
     let focused = ui.memory(|m| m.has_focus(eid));
@@ -585,24 +648,62 @@ fn address_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, mode: A
     }
 }
 
-// ------------------------------------------------------------------ groupes
+// ------------------------------------------------------------------ groups
 
-/// Éditeur de groupes (nom + couleur). Renvoie les renommages `(ancien, nouveau)` et suppressions à répercuter sur les lignes.
+/// Group editor (name + colour). Renames and deletions are applied to the rows.
 pub fn groups_editor(ui: &mut egui::Ui, dev: &mut Device, lang: Lang) {
     let mut del = None;
     let mut renames: Vec<(String, String)> = vec![];
+    let names: Vec<String> = dev.groups.iter().map(|g| g.name.clone()).collect();
+    // Colours: a palette opens under the group (egui's colour picker is a popup, and opening a
+    // popup closes the menu this editor is in)
+    let palette_id = ui.make_persistent_id("group_palette");
+    let mut palette: Option<usize> = ui.data(|d| d.get_temp(palette_id));
     for (i, g) in dev.groups.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.color_edit_button_srgb(&mut g.color);
-            let old = g.name.clone();
-            if ui.add(egui::TextEdit::singleline(&mut g.name).desired_width(140.0)).changed() {
-                renames.push((old, g.name.clone()));
+            if swatch(ui, g.color, palette == Some(i)).on_hover_text(lang.pick("Couleur", "Colour")).clicked() {
+                palette = if palette == Some(i) { None } else { Some(i) };
             }
-            if ui.small_button("×").clicked() {
+            // The field edits a copy: an empty name (it means "no group" for a row) or a name
+            // already used is never applied, the rows keep the last valid name.
+            let id = ui.make_persistent_id(("group_name", i));
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| g.name.clone());
+            let valid = |t: &str| !t.trim().is_empty() && !names.iter().enumerate().any(|(j, n)| j != i && n == t);
+            let bad = !valid(&text);
+            let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(140.0).text_color_opt(bad.then(red)));
+            if resp.changed() && valid(&text) && text != g.name {
+                renames.push((g.name.clone(), text.clone()));
+                g.name = text.clone();
+            }
+            if resp.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, text));
+            } else {
+                ui.data_mut(|d| d.remove::<String>(id));
+            }
+            if ui.gel_small("×").clicked() {
                 del = Some(i);
             }
         });
+        if palette == Some(i) {
+            ui.horizontal(|ui| {
+                for c in GROUP_COLORS {
+                    if swatch(ui, c, c == g.color).clicked() {
+                        g.color = c;
+                        palette = None;
+                    }
+                }
+            });
+        }
     }
+    if del.is_some() {
+        palette = None;
+    }
+    ui.data_mut(|d| match palette {
+        Some(i) => {
+            d.insert_temp(palette_id, i);
+        }
+        None => d.remove::<usize>(palette_id),
+    });
     for (old, new) in renames {
         for c in dev.table.iter_mut().filter(|c| c.group == old) {
             c.group = new.clone();
@@ -614,7 +715,7 @@ pub fn groups_editor(ui: &mut egui::Ui, dev: &mut Device, lang: Lang) {
             c.group.clear();
         }
     }
-    if ui.button(lang.pick("➕ Ajouter un groupe", "➕ Add a group")).clicked() {
+    if ui.gel(lang.pick("+ Ajouter un groupe", "+ Add a group")).clicked() {
         let n = dev.groups.len();
         let mut name = format!("{} {}", lang.pick("Groupe", "Group"), n + 1);
         while dev.groups.iter().any(|g| g.name == name) {
@@ -622,4 +723,15 @@ pub fn groups_editor(ui: &mut egui::Ui, dev: &mut Device, lang: Lang) {
         }
         dev.groups.push(Group { name, color: GROUP_COLORS[n % GROUP_COLORS.len()] });
     }
+}
+
+/// Colour swatch you can click; `on` frames it (current colour, or its palette is open).
+fn swatch(ui: &mut egui::Ui, rgb: [u8; 3], on: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 16.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let stroke = if on || resp.hovered() { egui::Stroke::new(2.0, v.strong_text_color()) } else { egui::Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color) };
+        ui.painter().rect(rect, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]), stroke, egui::StrokeKind::Inside);
+    }
+    resp
 }

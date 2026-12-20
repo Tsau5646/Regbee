@@ -1,6 +1,6 @@
-//! Décodage de trames hexa et de registres dans différents formats, avec comparaison à une valeur attendue.
+//! Decoding of hex frames and registers in various formats, with comparison to an expected value.
 
-use crate::prefs::tr;
+use crate::prefs::{quoted, tr};
 use crate::protocol::crc16;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -9,9 +9,9 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DataFormat {
-    /// Octet de poids fort d'un registre (non signé)
+    /// High byte of a register (unsigned)
     U8Hi,
-    /// Octet de poids faible d'un registre (non signé)
+    /// Low byte of a register (unsigned)
     U8Lo,
     I8Hi,
     I8Lo,
@@ -53,7 +53,7 @@ impl DataFormat {
         }
     }
 
-    /// Nombre de registres 16 bits nécessaires (None = tous ceux fournis).
+    /// Number of 16-bit registers needed (None = all those given).
     pub fn regs(self) -> Option<usize> {
         match self {
             DataFormat::U8Hi | DataFormat::U8Lo | DataFormat::I8Hi | DataFormat::I8Lo | DataFormat::U16 | DataFormat::I16 => Some(1),
@@ -64,17 +64,17 @@ impl DataFormat {
     }
 }
 
-/// Ordre des octets/mots pour les valeurs sur plusieurs registres.
+/// Byte/word order of values spread over several registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ByteOrder {
-    /// ABCD : gros-boutiste (standard Modbus)
+    /// ABCD: big-endian (Modbus standard)
     Abcd,
-    /// CDAB : mots inversés (très courant : Schneider, Siemens, Carlo Gavazzi…)
+    /// CDAB: swapped words (very common: Schneider, Siemens, Carlo Gavazzi…)
     Cdab,
-    /// BADC : octets inversés dans chaque mot
+    /// BADC: swapped bytes in each word
     Badc,
-    /// DCBA : petit-boutiste complet
+    /// DCBA: fully little-endian
     Dcba,
 }
 
@@ -118,7 +118,7 @@ impl Value {
     }
 }
 
-/// Réordonne les registres en octets « ABCD » selon l'ordre choisi.
+/// Reorders the registers into "ABCD" bytes according to the order.
 fn ordered_bytes(regs: &[u16], order: ByteOrder) -> Vec<u8> {
     let mut r: Vec<u16> = regs.to_vec();
     match order {
@@ -142,7 +142,7 @@ pub fn decode(regs: &[u16], fmt: DataFormat, order: ByteOrder) -> Result<Value, 
     let n = fmt.regs().unwrap_or(regs.len());
     let b = ordered_bytes(&regs[..n], order);
     Ok(match fmt {
-        // 8 bits : on lit l'octet du registre tel qu'il est sur le fil (l'ordre ne s'applique pas)
+        // 8 bits: the byte is read as it is on the wire (the order does not apply)
         DataFormat::U8Hi => Value::Int((regs[0] >> 8) as i128),
         DataFormat::U8Lo => Value::Int((regs[0] & 0xFF) as i128),
         DataFormat::I8Hi => Value::Int(((regs[0] >> 8) as u8 as i8) as i128),
@@ -155,12 +155,12 @@ pub fn decode(regs: &[u16], fmt: DataFormat, order: ByteOrder) -> Result<Value, 
         DataFormat::I64 => Value::Int(i64::from_be_bytes(b[..8].try_into().unwrap()) as i128),
         DataFormat::F32 => {
             let x = f32::from_be_bytes(b[..4].try_into().unwrap());
-            // représentation la plus courte du float32 (123.456 et non 123.45600128173828)
+            // shortest float32 representation (123.456, not 123.45600128173828)
             Value::Num(x.to_string().parse::<f64>().unwrap_or(x as f64))
         }
         DataFormat::F64 => Value::Num(f64::from_be_bytes(b[..8].try_into().unwrap())),
         DataFormat::Ascii => {
-            // le texte se lit dans l'ordre des registres (octet fort d'abord), sauf si l'ordre est BADC/DCBA
+            // text reads in register order (high byte first), unless the order is BADC/DCBA
             let s: String = b.iter().filter(|&&c| c != 0).map(|&c| if (32..127).contains(&c) { c as char } else { '·' }).collect();
             Value::Text(s.trim().to_string())
         }
@@ -168,7 +168,7 @@ pub fn decode(regs: &[u16], fmt: DataFormat, order: ByteOrder) -> Result<Value, 
     })
 }
 
-/// Inverse de `ordered_bytes` : octets « ABCD » → registres tels qu'ils partent sur le fil.
+/// Inverse of `ordered_bytes`: "ABCD" bytes → registers as sent on the wire.
 fn regs_from_bytes(b: &[u8], order: ByteOrder) -> Vec<u16> {
     let mut r: Vec<u16> = b.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
     match order {
@@ -183,8 +183,8 @@ fn regs_from_bytes(b: &[u8], order: ByteOrder) -> Vec<u16> {
     r
 }
 
-/// Encode une valeur brute (déjà débarrassée du coefficient et du décalage) en registres.
-/// Les entiers doivent être entiers et dans la plage du format ; les 8 bits laissent l'autre octet à 00.
+/// Encodes a raw value (scale and offset already removed) into registers.
+/// Integers must be whole and in the format's range; 8-bit formats leave the other byte at 00.
 pub fn encode(raw: f64, fmt: DataFormat, order: ByteOrder) -> Result<Vec<u16>, String> {
     if !raw.is_finite() {
         return Err(tr("valeur non finie", "value is not finite").into());
@@ -195,7 +195,7 @@ pub fn encode(raw: f64, fmt: DataFormat, order: ByteOrder) -> Result<Vec<u16>, S
         }
         let v = raw as i128;
         if v < lo || v > hi {
-            return Err(format!("{} : {v}, {} {} {lo} {} {hi}", tr("hors plage", "out of range"), tr("alors que", "while"), fmt.label(), tr("accepte", "accepts")));
+            return Err(format!("{} {v}, {} {} {lo} {} {hi}", tr("hors plage :", "out of range:"), tr("alors que", "while"), fmt.label(), tr("accepte", "accepts")));
         }
         Ok(v)
     };
@@ -222,7 +222,7 @@ pub fn encode(raw: f64, fmt: DataFormat, order: ByteOrder) -> Result<Vec<u16>, S
     })
 }
 
-/// Résultat de la comparaison avec la valeur attendue.
+/// Result of the comparison with the expected value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     Ok,
@@ -231,7 +231,7 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// Message lisible (vide si OK).
+    /// Readable message (empty when OK).
     pub fn message(&self) -> String {
         match self {
             Verdict::Ok => String::new(),
@@ -243,7 +243,7 @@ impl Verdict {
     }
 }
 
-/// `scale`/`offset` : valeur finale = brut × scale + offset (formats numériques seulement).
+/// `scale`/`offset`: final value = raw × scale + offset (numeric formats only).
 pub fn compare(value: &Value, expected: &str, tolerance: f64, scale: f64, offset: f64) -> Verdict {
     let expected = expected.trim();
     match value {
@@ -252,14 +252,14 @@ pub fn compare(value: &Value, expected: &str, tolerance: f64, scale: f64, offset
             if norm(s) == norm(expected) || s.trim() == expected {
                 Verdict::Ok
             } else {
-                Verdict::Mismatch(format!("{} « {s} », {} « {expected} »", tr("lu", "read"), tr("attendu", "expected")))
+                Verdict::Mismatch(format!("{} {}, {} {}", tr("lu", "read"), quoted(&s), tr("attendu", "expected"), quoted(expected)))
             }
         }
         v => {
             let got = v.as_f64().unwrap() * scale + offset;
             let exp: f64 = match expected.replace(',', ".").parse() {
                 Ok(x) => x,
-                Err(_) => return Verdict::BadExpected(format!("« {expected} » {}", tr("n'est pas un nombre", "is not a number"))),
+                Err(_) => return Verdict::BadExpected(format!("{} {}", quoted(expected), tr("n'est pas un nombre", "is not a number"))),
             };
             if (got - exp).abs() <= tolerance.abs() {
                 Verdict::Ok
@@ -270,9 +270,9 @@ pub fn compare(value: &Value, expected: &str, tolerance: f64, scale: f64, offset
     }
 }
 
-// ----------------------------------------------------------------- trames hexa
+// ----------------------------------------------------------------- hex frames
 
-/// Accepte « 01 03 00 0A », « 0x01,0x03 », « 0103000A »…
+/// Accepts "01 03 00 0A", "0x01,0x03", "0103000A"…
 pub fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
     let cleaned: String = s
         .replace("0x", "")
@@ -285,7 +285,7 @@ pub fn parse_hex(s: &str) -> Result<Vec<u8>, String> {
     }
     (0..cleaned.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&cleaned[i..i + 2], 16).map_err(|_| format!("{} « {} »", tr("caractère invalide près de", "invalid character near"), &cleaned[i..i + 2])))
+        .map(|i| u8::from_str_radix(&cleaned[i..i + 2], 16).map_err(|_| format!("{} {}", tr("caractère invalide près de", "invalid character near"), quoted(&cleaned[i..i + 2]))))
         .collect()
 }
 
@@ -300,7 +300,7 @@ pub enum Payload {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
-    /// Comment la trame a été interprétée.
+    /// How the frame was interpreted.
     pub kind: &'static str,
     pub unit: Option<u8>,
     pub function: Option<u8>,
@@ -332,17 +332,17 @@ fn parse_pdu(pdu: &[u8]) -> Result<(u8, Payload), String> {
     }
 }
 
-/// Analyse une trame brute : Modbus TCP (MBAP), RTU (avec CRC), PDU seul, ou simples octets de données.
+/// Parses a raw frame: Modbus TCP (MBAP), RTU (with CRC), bare PDU, or plain data bytes.
 pub fn parse_frame(b: &[u8]) -> Result<Frame, String> {
     if b.len() < 2 {
         return Err(tr("trame trop courte", "frame too short").into());
     }
-    // Modbus TCP : id(2) proto(2)=0 longueur(2) unit(1) PDU
+    // Modbus TCP: id(2) proto(2)=0 length(2) unit(1) PDU
     if b.len() >= 9 && b[2] == 0 && b[3] == 0 && u16::from_be_bytes([b[4], b[5]]) as usize == b.len() - 6 {
         let (fc, payload) = parse_pdu(&b[7..])?;
         return Ok(Frame { kind: "Modbus TCP (MBAP)", unit: Some(b[6]), function: Some(fc), crc_ok: None, payload });
     }
-    // RTU : adresse PDU CRC(2, poids faible d'abord)
+    // RTU: address PDU CRC(2, low byte first)
     if b.len() >= 5 {
         let n = b.len();
         let crc_ok = crc16(&b[..n - 2]).to_le_bytes() == [b[n - 2], b[n - 1]];
@@ -351,12 +351,12 @@ pub fn parse_frame(b: &[u8]) -> Result<Frame, String> {
             return Ok(Frame { kind: tr("RTU (CRC valide)", "RTU (valid CRC)"), unit: Some(b[0]), function: Some(fc), crc_ok: Some(true), payload });
         }
     }
-    // PDU seul : code fonction 03/04 + octet de comptage cohérent
+    // Bare PDU: function code 01–04 and a consistent byte count
     if matches!(b[0], 1..=4) && b.len() >= 3 && b[1] as usize == b.len() - 2 {
         let (fc, payload) = parse_pdu(b)?;
         return Ok(Frame { kind: tr("PDU seul (sans en-tête)", "PDU only (no header)"), unit: None, function: Some(fc), crc_ok: None, payload });
     }
-    // Octets de données : on les lit comme des registres
+    // Data bytes: read as registers
     if b.len() % 2 == 0 {
         return Ok(Frame { kind: tr("octets de données bruts (lus comme registres)", "raw data bytes (read as registers)"), unit: None, function: None, crc_ok: None, payload: Payload::Registers(b.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect()) });
     }
@@ -409,17 +409,17 @@ mod tests {
     fn frames() {
         assert_eq!(parse_hex("0x01, 03 00:0A").unwrap(), vec![1, 3, 0, 10]);
         assert!(parse_hex("123").is_err());
-        // TCP : réponse FC03, 2 registres 0x42F6 0xE979
+        // TCP: FC03 response, 2 registers 0x42F6 0xE979
         let tcp = parse_hex("00 01 00 00 00 07 11 03 04 42 F6 E9 79").unwrap();
         let f = parse_frame(&tcp).unwrap();
         assert_eq!((f.unit, f.function), (Some(0x11), Some(3)));
         assert_eq!(f.payload, Payload::Registers(vec![0x42F6, 0xE979]));
-        // RTU avec CRC calculé
+        // RTU with a computed CRC
         let mut rtu = vec![0x11, 0x03, 0x04, 0x42, 0xF6, 0xE9, 0x79];
         rtu.extend(crc16(&rtu).to_le_bytes());
         let f = parse_frame(&rtu).unwrap();
         assert_eq!((f.crc_ok, f.payload.clone()), (Some(true), Payload::Registers(vec![0x42F6, 0xE979])));
-        // CRC corrompu -> retombe sur autre chose, jamais « CRC valide »
+        // Corrupted CRC: falls back to something else, never "valid CRC"
         let mut bad = rtu.clone();
         *bad.last_mut().unwrap() ^= 1;
         assert_ne!(parse_frame(&bad).map(|f| f.crc_ok).unwrap_or(None), Some(true));

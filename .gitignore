@@ -2,3 +2,6 @@
 plan-*.json
 table-automate.csv
 .DS_Store
+/dist
+packaging/windows/version.iss
+tools/icons/target
