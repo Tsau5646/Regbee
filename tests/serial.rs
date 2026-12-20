@@ -117,10 +117,12 @@ fn strict_slave_really_rejects_close_frames() {
 
 #[test]
 fn late_reply_is_not_taken_for_the_next() {
-    // The 1st answer comes 60 ms after the master's timeout (100 ms). Without listening to the line
+    // The 1st answer comes 150 ms after the master's timeout (300 ms). Without listening to the line
     // until it is silent, it would be read as the answer to the 2nd request: shifted value.
+    // The master listens until 300 ms of silence, so the answer is expected between 300 and 600 ms:
+    // 150 ms of margin on each side for slow machines (CI virtual machines).
     within(|| {
-        let mut c = client(9600, Duration::from_millis(100), None, Some(Duration::from_millis(160)));
+        let mut c = client(9600, Duration::from_millis(300), None, Some(Duration::from_millis(450)));
         assert!(c.read_regs(FC_READ_HOLDING, 111, 1).is_err(), "1st read: timeout");
         for a in [222u16, 333, 444] {
             assert_eq!(c.read_regs(FC_READ_HOLDING, a, 1).unwrap(), vec![a], "the late answer must not shift the reads");
