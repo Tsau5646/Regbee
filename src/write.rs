@@ -105,7 +105,7 @@ pub fn shown_after(c: &Check, p: &WritePlan) -> String {
         return (p.bit as u8).to_string();
     }
     match decode(&p.regs, c.format, c.order).ok().and_then(|v| v.as_f64()) {
-        Some(x) => crate::decode::Value::Num(x * c.scale + c.offset).to_string(),
+        Some(x) => crate::conv::scaled_num(x, c.scale, c.offset),
         None => "?".into(),
     }
 }

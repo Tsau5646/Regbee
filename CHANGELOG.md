@@ -5,6 +5,14 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - MINOR: new features and reworked ones.
 - PATCH: fixes and reliability only, nothing new.
 
+## 0.2.1
+
+### Fixes
+- Values with a scale or an offset no longer show binary rounding artefacts (8.7, not 8.700000000000001). This applies to the exchange table, the value expected after a write, and the decoder's table of formats.
+
+### Documentation
+- New README screenshots, in English and French, in light and dark themes.
+
 ## 0.2.0
 
 ### Install

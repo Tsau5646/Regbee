@@ -145,7 +145,15 @@ pub fn scaled(raw: &Raw, coef: f64, offset: f64) -> String {
     if coef == 1.0 && offset == 0.0 {
         return raw.to_string();
     }
-    let y = raw.as_f64() * coef + offset;
+    scaled_num(raw.as_f64(), coef, offset)
+}
+
+/// Same as [`scaled`] for an already decoded number.
+pub fn scaled_num(x: f64, coef: f64, offset: f64) -> String {
+    if coef == 1.0 && offset == 0.0 {
+        return fmt_num(x);
+    }
+    let y = x * coef + offset;
     if !y.is_finite() || y == 0.0 {
         return fmt_num(y);
     }
@@ -351,6 +359,8 @@ mod tests {
         assert_eq!(scaled(&Raw::Int(123), 0.1, 0.0), "12.3");
         assert_eq!(scaled(&Raw::Int(-5), 0.1, 2.0), "1.5");
         assert_eq!(scaled(&Raw::Int(65535), 1.0, 0.0), "65535");
+        assert_eq!(scaled_num(87.0, 0.1, 0.0), "8.7");
+        assert_eq!(scaled_num(1450.0, 1.0, 0.0), "1450");
         assert!(decode_pattern(0, 16, NumKind::Float, Abcd).is_err());
     }
 

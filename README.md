@@ -4,8 +4,15 @@
 
 An open-source **Modbus register explorer** written in Rust, for Linux, macOS and Windows. A graphical window to explore a device, a command line to automate.
 
-![Regbee: main window, live view and link status](docs/main-light.png)
-![Regbee: every reading of a row's raw registers](docs/raw-light.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/main-dark.png">
+  <img alt="Regbee: main window, live view and link status" src="docs/main-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/raw-dark.png">
+  <img alt="Regbee: every reading of a row's raw registers" src="docs/raw-light.png">
+</picture>
 
 ## Why Regbee?
 

@@ -4,8 +4,15 @@
 
 Explorateur de registres **Modbus** open source, en Rust, pour Linux, macOS et Windows. Une fenêtre graphique pour explorer un appareil, une ligne de commande pour automatiser.
 
-![Regbee : fenêtre principale, vue en direct et état de la liaison](docs/main-light.png)
-![Regbee : toutes les lectures des registres bruts d'une ligne](docs/raw-light.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/main-dark.fr.png">
+  <img alt="Regbee : fenêtre principale, vue en direct et état de la liaison" src="docs/main-light.fr.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/raw-dark.fr.png">
+  <img alt="Regbee : toutes les lectures des registres bruts d'une ligne" src="docs/raw-light.fr.png">
+</picture>
 
 ## Pourquoi Regbee ?
 

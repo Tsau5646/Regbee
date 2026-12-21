@@ -3208,8 +3208,8 @@ fn all_formats(ui: &mut egui::Ui, regs: &[u16], st: &DecodeSettings) {
                     match decode(regs, *f, o) {
                         Ok(v) => {
                             let hit = !st.expected.trim().is_empty() && compare(&v, &st.expected, st.tolerance, st.scale, st.offset).is_ok();
-                            let shown = v.as_f64().map(|x| Value::Num(x * st.scale + st.offset)).unwrap_or(v);
-                            let t = RichText::new(shown.to_string()).monospace();
+                            let shown = v.as_f64().map(|x| regbee::conv::scaled_num(x, st.scale, st.offset)).unwrap_or_else(|| v.to_string());
+                            let t = RichText::new(shown).monospace();
                             ui.label(if hit { t.color(Color32::WHITE).background_color(green()) } else { t });
                         }
                         Err(_) => {

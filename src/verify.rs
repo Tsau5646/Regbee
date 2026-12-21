@@ -101,7 +101,7 @@ pub fn run_check(c: &mut Client, ch: &Check) -> CheckResult {
         Err(e) => return fail(raw, None, e),
     };
     let shown = match v.as_f64() {
-        Some(x) => crate::decode::Value::Num(x * ch.scale + ch.offset).to_string(),
+        Some(x) => crate::conv::scaled_num(x, ch.scale, ch.offset),
         None => v.to_string(),
     };
     CheckResult {
