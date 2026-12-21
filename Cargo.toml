@@ -1,6 +1,6 @@
 [package]
 name = "regbee"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Modbus register explorer, scanner and table tester (TCP, RTU, RTU over TCP)"
 default-run = "regbee"
