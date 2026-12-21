@@ -441,7 +441,7 @@ fn write_tests(c: &mut Client, zones: &[ZoneReport]) -> Vec<WriteTest> {
             let back = c.read_regs(FC_READ_HOLDING, addr, 1)?[0];
             c.write_single_reg(addr, orig)?;
             let restored = c.read_regs(FC_READ_HOLDING, addr, 1)?[0];
-            Ok(format!("{}={back}, {}={restored}{}", tr("relu", "read"), tr("restauré", "restored"), if restored == orig { "" } else { tr(" ⚠ NON RESTAURÉ", " ⚠ NOT RESTORED") }))
+            Ok(format!("{}={back}, {}={restored}{}{}", tr("relu", "read"), tr("restauré", "restored"), if back == tested { "" } else { tr(" ⚠ VALEUR NON ÉCRITE", " ⚠ VALUE NOT WRITTEN") }, if restored == orig { "" } else { tr(" ⚠ NON RESTAURÉ", " ⚠ NOT RESTORED") }))
         })();
         out.push(match r {
             Ok(d) => WriteTest { kind: "holding_register", address: addr, original: orig, tested, ok: !d.contains('⚠'), detail: d },
@@ -458,7 +458,7 @@ fn write_tests(c: &mut Client, zones: &[ZoneReport]) -> Vec<WriteTest> {
             let back = c.read_bits(FC_READ_COILS, addr, 1)?[0];
             c.write_single_coil(addr, orig == 1)?;
             let restored = c.read_bits(FC_READ_COILS, addr, 1)?[0];
-            Ok(format!("{}={back}, {}={restored}{}", tr("relu", "read"), tr("restauré", "restored"), if restored == (orig == 1) { "" } else { tr(" ⚠ NON RESTAURÉ", " ⚠ NOT RESTORED") }))
+            Ok(format!("{}={back}, {}={restored}{}{}", tr("relu", "read"), tr("restauré", "restored"), if back == (tested == 1) { "" } else { tr(" ⚠ VALEUR NON ÉCRITE", " ⚠ VALUE NOT WRITTEN") }, if restored == (orig == 1) { "" } else { tr(" ⚠ NON RESTAURÉ", " ⚠ NOT RESTORED") }))
         })();
         out.push(match r {
             Ok(d) => WriteTest { kind: "coil", address: addr, original: orig, tested, ok: !d.contains('⚠'), detail: d },
@@ -690,5 +690,38 @@ mod tests {
         assert_eq!(m[&305], 305);
         assert_eq!(failed, 1, "range 500-501 does not exist");
         assert_eq!(n, 162);
+    }
+
+    /// Acknowledges FC06 (correct echo) but keeps the old value: the write test must fail.
+    struct IgnoresWrites(HashMap<u16, u16>);
+    impl Transport for IgnoresWrites {
+        fn request(&mut self, _unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
+            let w = |i: usize| u16::from_be_bytes([pdu[i], pdu[i + 1]]);
+            match pdu[0] {
+                FC_READ_HOLDING => {
+                    let mut out = vec![3, (w(3) * 2) as u8];
+                    for a in w(1)..w(1) + w(3) {
+                        match self.0.get(&a) {
+                            Some(v) => out.extend(v.to_be_bytes()),
+                            None => return Ok(vec![0x83, 0x02]),
+                        }
+                    }
+                    Ok(out)
+                }
+                0x06 => Ok(pdu.to_vec()),
+                fc => Ok(vec![fc | 0x80, 0x01]),
+            }
+        }
+    }
+
+    #[test]
+    fn write_test_fails_when_the_value_is_not_written() {
+        let mut c = Client::new(Box::new(IgnoresWrites(HashMap::from([(0, 5), (1, 6)]))), 1);
+        let opt = ProbeOptions { max_address: 10, zones: vec![Zone::HoldingRegisters], allow_write: true, ..Default::default() };
+        let r = probe(&mut c, "t", &opt, &mut |_| {});
+        assert_eq!(r.write_tests.len(), 1);
+        let w = &r.write_tests[0];
+        assert!(!w.ok, "{w:?}");
+        assert!(w.detail.contains('⚠'), "{}", w.detail);
     }
 }

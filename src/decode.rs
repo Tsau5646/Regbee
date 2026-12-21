@@ -133,6 +133,12 @@ fn ordered_bytes(regs: &[u16], order: ByteOrder) -> Vec<u8> {
     r.iter().flat_map(|w| w.to_be_bytes()).collect()
 }
 
+/// First `N` bytes as an array. `decode` checks the register count beforehand, so `b` is
+/// long enough; missing bytes would read as 0 rather than panic.
+fn head<const N: usize>(b: &[u8]) -> [u8; N] {
+    std::array::from_fn(|i| b.get(i).copied().unwrap_or(0))
+}
+
 pub fn decode(regs: &[u16], fmt: DataFormat, order: ByteOrder) -> Result<Value, String> {
     if let Some(n) = fmt.regs() {
         if regs.len() < n {
@@ -149,16 +155,16 @@ pub fn decode(regs: &[u16], fmt: DataFormat, order: ByteOrder) -> Result<Value, 
         DataFormat::I8Lo => Value::Int((regs[0] as u8 as i8) as i128),
         DataFormat::U16 => Value::Int(u16::from_be_bytes([b[0], b[1]]) as i128),
         DataFormat::I16 => Value::Int(i16::from_be_bytes([b[0], b[1]]) as i128),
-        DataFormat::U32 => Value::Int(u32::from_be_bytes(b[..4].try_into().unwrap()) as i128),
-        DataFormat::I32 => Value::Int(i32::from_be_bytes(b[..4].try_into().unwrap()) as i128),
-        DataFormat::U64 => Value::Int(u64::from_be_bytes(b[..8].try_into().unwrap()) as i128),
-        DataFormat::I64 => Value::Int(i64::from_be_bytes(b[..8].try_into().unwrap()) as i128),
+        DataFormat::U32 => Value::Int(u32::from_be_bytes(head(&b)) as i128),
+        DataFormat::I32 => Value::Int(i32::from_be_bytes(head(&b)) as i128),
+        DataFormat::U64 => Value::Int(u64::from_be_bytes(head(&b)) as i128),
+        DataFormat::I64 => Value::Int(i64::from_be_bytes(head(&b)) as i128),
         DataFormat::F32 => {
-            let x = f32::from_be_bytes(b[..4].try_into().unwrap());
+            let x = f32::from_be_bytes(head(&b));
             // shortest float32 representation (123.456, not 123.45600128173828)
             Value::Num(x.to_string().parse::<f64>().unwrap_or(x as f64))
         }
-        DataFormat::F64 => Value::Num(f64::from_be_bytes(b[..8].try_into().unwrap())),
+        DataFormat::F64 => Value::Num(f64::from_be_bytes(head(&b))),
         DataFormat::Ascii => {
             // text reads in register order (high byte first), unless the order is BADC/DCBA
             let s: String = b.iter().filter(|&&c| c != 0).map(|&c| if (32..127).contains(&c) { c as char } else { '·' }).collect();
@@ -256,7 +262,10 @@ pub fn compare(value: &Value, expected: &str, tolerance: f64, scale: f64, offset
             }
         }
         v => {
-            let got = v.as_f64().unwrap() * scale + offset;
+            let Some(raw) = v.as_f64() else {
+                return Verdict::BadExpected(tr("valeur non numérique", "non-numeric value").into());
+            };
+            let got = raw * scale + offset;
             let exp: f64 = match expected.replace(',', ".").parse() {
                 Ok(x) => x,
                 Err(_) => return Verdict::BadExpected(format!("{} {}", quoted(expected), tr("n'est pas un nombre", "is not a number"))),
