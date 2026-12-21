@@ -5,7 +5,7 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - MINOR: new features and reworked ones.
 - PATCH: fixes and reliability only, nothing new.
 
-## Unreleased
+## 0.2.2
 
 ### Device profiles
 - A library of profiles shared by every project: a table and its groups, with manufacturer, model, firmware and source.
