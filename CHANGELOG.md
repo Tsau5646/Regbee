@@ -5,7 +5,7 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - MINOR: new features and reworked ones.
 - PATCH: fixes and reliability only, nothing new.
 
-## 0.2.2
+## Unreleased
 
 ### Device profiles
 - A library of profiles shared by every project: a table and its groups, with manufacturer, model, firmware and source.
@@ -19,6 +19,8 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 
 ### Compatibility
 - The project file format does not change.
+
+## 0.2.2
 
 ### Fixes
 - Writes: the device's confirmation is now checked. FC05 and FC06 must echo the request, FC16 its address and quantity. Any other answer is reported as "inconsistent write confirmation" instead of a confirmed write.
