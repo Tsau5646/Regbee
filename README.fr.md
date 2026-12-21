@@ -171,6 +171,8 @@ regbee verify plan.json --tcp 192.168.1.20 --unit 1
 
 Les issues et pull requests sont les bienvenues. `cargo test --release` doit passer ; la CI compile aussi la fenêtre sur les trois systèmes.
 
+Tu as essayé Regbee sur un vrai appareil ? [docs/hardware-tests.fr.md](docs/hardware-tests.fr.md) donne une courte procédure de test en lecture et en écriture, et le tableau pour noter le résultat.
+
 ## Licence
 
 GPL-3.0-or-later : voir [LICENSE](LICENSE).

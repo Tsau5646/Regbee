@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ pub fn par_for_each<T: Send, F: Fn(T) + Sync>(items: Vec<T>, threads: usize, f: 
     thread::scope(|s| {
         for _ in 0..threads.max(1) {
             s.spawn(|| loop {
-                let item = queue.lock().unwrap().next();
+                let item = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
                 match item {
                     Some(x) => f(x),
                     None => break,
@@ -171,16 +171,16 @@ pub fn scan_tcp_ctl(hosts: Vec<Ipv4Addr>, opt: &TcpScanOptions, ctl: Option<&Pro
                 step(ctl, opt.units.len() - k);
                 return;
             }
-            if client.is_none() {
-                match open_tcp_client(addr, opt.framing, unit, opt.timeout) {
-                    Ok(c) => client = Some(c),
+            let c = match &mut client {
+                Some(c) => c,
+                None => match open_tcp_client(addr, opt.framing, unit, opt.timeout) {
+                    Ok(c) => client.insert(c),
                     Err(_) => {
                         step(ctl, opt.units.len() - k);
                         return;
                     }
-                }
-            }
-            let c = client.as_mut().unwrap();
+                },
+            };
             c.unit = unit;
             let r = probe_unit(c);
             step(ctl, 1);
@@ -188,14 +188,14 @@ pub fn scan_tcp_ctl(hosts: Vec<Ipv4Addr>, opt: &TcpScanOptions, ctl: Option<&Pro
                 Ok(Some(resp)) => {
                     let f = make_found(label, addr.to_string(), c, resp);
                     on_found(&f, c);
-                    results.lock().unwrap().push(f);
+                    results.lock().unwrap_or_else(PoisonError::into_inner).push(f);
                 }
                 Ok(None) => {} // gateway: slave absent, the connection is still good
                 Err(_) => client = None, // stream possibly out of sync: reconnect
             }
         }
     });
-    let mut v = results.into_inner().unwrap();
+    let mut v = results.into_inner().unwrap_or_else(PoisonError::into_inner);
     v.sort_by(|a, b| (&a.target, a.unit).cmp(&(&b.target, b.unit)));
     v
 }
@@ -265,7 +265,7 @@ pub fn scan_serial_ctl(ports: Vec<String>, opt: &SerialScanOptions, ctl: Option<
                         Ok(c) => c,
                         Err(e) => {
                             eprintln!("  ! {port}{} {}", colon(), tr("ouverture impossible (droits ? port occupé ?)", "cannot open (permissions? port in use?)"));
-                            failed.lock().unwrap().push((port.clone(), e.to_string()));
+                            failed.lock().unwrap_or_else(PoisonError::into_inner).push((port.clone(), e.to_string()));
                             step(ctl, left);
                             return;
                         }
@@ -283,14 +283,14 @@ pub fn scan_serial_ctl(ports: Vec<String>, opt: &SerialScanOptions, ctl: Option<
                             let target = format!("{port} @ {baud} 8{}{stop}", parity.label());
                             let f = make_found("rtu", target, &mut c, resp);
                             on_found(&f, &mut c);
-                            results.lock().unwrap().push(f);
+                            results.lock().unwrap_or_else(PoisonError::into_inner).push(f);
                         }
                     }
                 }
             }
         }
     });
-    (results.into_inner().unwrap(), failed.into_inner().unwrap())
+    (results.into_inner().unwrap_or_else(PoisonError::into_inner), failed.into_inner().unwrap_or_else(PoisonError::into_inner))
 }
 
 // ------------------------------------------------------------------ table of a found device

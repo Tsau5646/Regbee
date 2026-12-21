@@ -58,3 +58,25 @@ fn address_base() {
     let spans: Vec<_> = r.zones[0].ranges.iter().map(|r| (r.start, r.end)).collect();
     assert_eq!(spans, vec![(1, 50), (201, 210)]);
 }
+
+/// FC05 / FC06 / FC16 through the real client, on both framings: the write is
+/// confirmed, then read back identical.
+#[test]
+fn writes_all_functions() {
+    use regbee::protocol::{FC_READ_COILS, FC_READ_HOLDING};
+    for framing in [Framing::Tcp, Framing::RtuOverTcp] {
+        let addr = spawn(SimConfig { bind: "127.0.0.1:0".into(), unit: 3, framing }).unwrap();
+        let mut c = open_tcp_client(SocketAddr::from(addr), framing, 3, Duration::from_millis(500)).unwrap();
+        c.write_single_coil(4, true).unwrap();
+        assert_eq!(c.read_bits(FC_READ_COILS, 4, 1).unwrap(), vec![true], "{framing:?}");
+        c.write_single_coil(4, false).unwrap();
+        assert_eq!(c.read_bits(FC_READ_COILS, 4, 1).unwrap(), vec![false], "{framing:?}");
+        c.write_single_reg(10, 0xBEEF).unwrap();
+        assert_eq!(c.read_regs(FC_READ_HOLDING, 10, 1).unwrap(), vec![0xBEEF], "{framing:?}");
+        c.write_multiple_regs(20, &[1, 2, 3, 0xFFFF]).unwrap();
+        assert_eq!(c.read_regs(FC_READ_HOLDING, 20, 4).unwrap(), vec![1, 2, 3, 0xFFFF], "{framing:?}");
+        // refused write: exception, and the link stays usable
+        assert!(c.write_multiple_regs(48, &[1, 2, 3]).is_err());
+        assert_eq!(c.read_regs(FC_READ_HOLDING, 48, 2).unwrap(), vec![480, 490], "{framing:?}");
+    }
+}

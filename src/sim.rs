@@ -43,8 +43,10 @@ fn exc(fc: u8, code: u8) -> Vec<u8> {
 }
 
 fn handle(st: &Mutex<State>, pdu: &[u8]) -> Vec<u8> {
-    let fc = pdu[0];
-    let mut st = st.lock().unwrap();
+    let Some(&fc) = pdu.first() else {
+        return exc(0, 1);
+    };
+    let mut st = st.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let word = |i: usize| u16::from_be_bytes([pdu[i], pdu[i + 1]]);
     match fc {
         1..=4 if pdu.len() == 5 => {
@@ -84,6 +86,8 @@ fn handle(st: &Mutex<State>, pdu: &[u8]) -> Vec<u8> {
                 out
             }
         }
+        // FC05: only 0xFF00 (on) and 0x0000 (off) are valid
+        5 if pdu.len() == 5 && !matches!(word(3), 0xFF00 | 0x0000) => exc(fc, 3),
         5 if pdu.len() == 5 => match st.coils.get_mut(&word(1)) {
             Some(c) => {
                 *c = word(3) == 0xFF00;
@@ -103,7 +107,9 @@ fn handle(st: &Mutex<State>, pdu: &[u8]) -> Vec<u8> {
             if qty == 0 || qty > 123 || pdu[5] as usize != qty * 2 || pdu.len() != 6 + qty * 2 {
                 return exc(fc, 3);
             }
-            if (0..qty).any(|i| !st.holding.contains_key(&(addr + i as u16))) {
+            // addresses past 0xFFFF do not exist (no wrap-around)
+            let target = |i: usize| addr.checked_add(i as u16);
+            if (0..qty).any(|i| target(i).is_none_or(|a| !st.holding.contains_key(&a))) {
                 return exc(fc, 2);
             }
             for i in 0..qty {
@@ -148,7 +154,8 @@ fn serve_tcp(mut s: TcpStream, st: Arc<Mutex<State>>, unit: u8) -> std::io::Resu
 
 fn serve_rtu(mut s: TcpStream, st: Arc<Mutex<State>>, unit: u8) -> std::io::Result<()> {
     loop {
-        // FC 1-6 requests are 8 bytes (address, 5-byte PDU, CRC), 0x2B is 7; FC16 is not handled here.
+        // Request length: FC 1-6 = 8 bytes (address, 5-byte PDU, CRC), 0x2B = 7,
+        // FC16 = 9 + byte count (the byte count is the 7th byte).
         let mut buf = Vec::new();
         let mut b = [0u8; 1];
         let mut need = 2usize;
@@ -159,8 +166,11 @@ fn serve_rtu(mut s: TcpStream, st: Arc<Mutex<State>>, unit: u8) -> std::io::Resu
                 need = match buf[1] {
                     1..=6 => 8,
                     0x2B => 7,
+                    0x10 => 7,
                     _ => 4,
                 };
+            } else if buf.len() == 7 && buf[1] == 0x10 {
+                need = 9 + buf[6] as usize;
             }
         }
         if !crc_ok(&buf) || buf[0] != unit {
@@ -192,4 +202,70 @@ pub fn spawn(cfg: SimConfig) -> std::io::Result<SocketAddr> {
         }
     });
     Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sim() -> Mutex<State> {
+        Mutex::new(initial_state())
+    }
+
+    #[test]
+    fn reads() {
+        let st = sim();
+        assert_eq!(handle(&st, &[3, 0, 5, 0, 2]), vec![3, 4, 0, 50, 0, 60]);
+        assert_eq!(handle(&st, &[4, 0, 100, 0, 1]), vec![4, 2, 0x04, 0x4C]); // 1100
+        // coils 0..9: true every 3 → 0, 3, 6, 9 → 0b0100_1001, 0b10
+        assert_eq!(handle(&st, &[1, 0, 0, 0, 10]), vec![1, 2, 0x49, 0x02]);
+        assert_eq!(handle(&st, &[2, 0, 0, 0, 8]), vec![2, 1, 0x55]);
+    }
+
+    #[test]
+    fn read_exceptions() {
+        let st = sim();
+        assert_eq!(handle(&st, &[3, 0, 0, 0, 0]), vec![0x83, 3], "quantity 0");
+        assert_eq!(handle(&st, &[3, 0, 0, 0, 126]), vec![0x83, 3], "more than 125 registers");
+        assert_eq!(handle(&st, &[1, 0, 0, 0x07, 0xD1]), vec![0x81, 3], "more than 2000 bits");
+        assert_eq!(handle(&st, &[3, 0, 48, 0, 3]), vec![0x83, 2], "range runs past the last register");
+        assert_eq!(handle(&st, &[3, 0xFF, 0xFF, 0, 2]), vec![0x83, 2], "no wrap-around past 0xFFFF");
+        assert_eq!(handle(&st, &[0x07]), vec![0x87, 1], "unknown function");
+        assert_eq!(handle(&st, &[3, 0, 0]), vec![0x83, 1], "truncated request");
+        assert_eq!(handle(&st, &[]), vec![0x80, 1], "empty request");
+    }
+
+    #[test]
+    fn writes_then_read_back() {
+        let st = sim();
+        assert_eq!(handle(&st, &[6, 0, 7, 0x12, 0x34]), vec![6, 0, 7, 0x12, 0x34]);
+        assert_eq!(handle(&st, &[3, 0, 7, 0, 1]), vec![3, 2, 0x12, 0x34]);
+        assert_eq!(handle(&st, &[5, 0, 1, 0xFF, 0]), vec![5, 0, 1, 0xFF, 0]);
+        assert_eq!(handle(&st, &[1, 0, 0, 0, 2]), vec![1, 1, 0b11]);
+        assert_eq!(handle(&st, &[5, 0, 0, 0, 0]), vec![5, 0, 0, 0, 0]);
+        assert_eq!(handle(&st, &[1, 0, 0, 0, 2]), vec![1, 1, 0b10]);
+        assert_eq!(handle(&st, &[0x10, 0, 200, 0, 2, 4, 0xAA, 0xBB, 0xCC, 0xDD]), vec![0x10, 0, 200, 0, 2]);
+        assert_eq!(handle(&st, &[3, 0, 200, 0, 2]), vec![3, 4, 0xAA, 0xBB, 0xCC, 0xDD]);
+    }
+
+    #[test]
+    fn write_exceptions() {
+        let st = sim();
+        assert_eq!(handle(&st, &[5, 0, 1, 0x12, 0x34]), vec![0x85, 3], "FC05 value other than FF00/0000");
+        assert_eq!(handle(&st, &[5, 0, 99, 0xFF, 0]), vec![0x85, 2]);
+        assert_eq!(handle(&st, &[6, 0, 99, 0, 1]), vec![0x86, 2]);
+        assert_eq!(handle(&st, &[0x10, 0, 0, 0, 2, 3, 0, 1, 0]), vec![0x90, 3], "byte count does not match");
+        assert_eq!(handle(&st, &[0x10, 0, 0, 0, 0, 0]), vec![0x90, 3], "quantity 0");
+        assert_eq!(handle(&st, &[0x10, 0, 49, 0, 2, 4, 0, 1, 0, 2]), vec![0x90, 2], "range runs past the last register");
+        assert_eq!(handle(&st, &[0x10, 0xFF, 0xFF, 0, 2, 4, 0, 1, 0, 2]), vec![0x90, 2], "no wrap-around past 0xFFFF");
+        // a refused FC16 writes nothing
+        assert_eq!(handle(&st, &[3, 0, 49, 0, 1]), vec![3, 2, 0x01, 0xEA]);
+    }
+
+    #[test]
+    fn device_id() {
+        let r = handle(&sim(), &[0x2B, 0x0E, 0x01, 0x00]);
+        assert_eq!(&r[..7], &[0x2B, 0x0E, 0x01, 0x01, 0x00, 0x00, 3]);
+        assert_eq!(&r[7..15], &[0, 6, b'r', b'e', b'g', b'b', b'e', b'e']);
+    }
 }

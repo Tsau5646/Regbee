@@ -5,6 +5,21 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - MINOR: new features and reworked ones.
 - PATCH: fixes and reliability only, nothing new.
 
+## Unreleased
+
+### Fixes
+- Writes: the device's confirmation is now checked. FC05 and FC06 must echo the request, FC16 its address and quantity. Any other answer is reported as "inconsistent write confirmation" instead of a confirmed write.
+- FC16: fewer than 1 or more than 123 registers is refused before anything is sent (the frame used to be malformed above 127).
+- `probe --allow-write`: the test now fails ("value not written") when the value read back is not the one written. It only checked that the old value had been restored.
+- Simulator: RTU over TCP now handles FC16, FC05 refuses values other than FF00 / 0000 (exception 03), and an FC16 near address 0xFFFF no longer wraps around.
+- Scan: a worker thread that panics no longer makes the whole scan lose its results.
+
+### Tests
+- New unit tests for `protocol` (CRC-16/MODBUS reference vectors, frames, exceptions, write confirmation, device identification), `sim` and `verify`, and an end-to-end FC05 / FC06 / FC16 test on TCP and RTU over TCP.
+
+### Documentation
+- [Hardware test procedure](docs/hardware-tests.md), with the "tested with" table.
+
 ## 0.2.1
 
 ### Fixes
