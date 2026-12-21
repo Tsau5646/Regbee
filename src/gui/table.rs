@@ -6,6 +6,7 @@ use eframe::egui::{self, pos2, Color32, Rect, RichText, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use regbee::address::{format_address, parse_address, AddrMode};
 use regbee::decode::{ByteOrder, DataFormat};
+use regbee::history::{plottable, History, Key};
 use regbee::prefs::{Cols, Lang, UiMode};
 use regbee::project::{Device, Group};
 use regbee::verify::{Check, CheckResult};
@@ -146,6 +147,7 @@ enum Col {
     Value,
     Unit,
     Raw,
+    Trend,
 }
 
 impl Col {
@@ -164,6 +166,7 @@ impl Col {
             Col::Value => 150.0,
             Col::Unit => 64.0,
             Col::Raw => 120.0,
+            Col::Trend => 110.0,
         }
     }
 
@@ -183,6 +186,7 @@ impl Col {
             Col::Value => lang.pick("Valeur lue", "Value"),
             Col::Unit => lang.pick("Unité", "Unit"),
             Col::Raw => lang.pick("Brut", "Raw"),
+            Col::Trend => lang.pick("Tendance", "Trend"),
         }
     }
 }
@@ -201,7 +205,7 @@ pub fn col_name(key: &str, lang: Lang) -> &'static str {
 pub fn resolve_cols(mode: UiMode, custom: &Cols, hide_empty: bool, dev: &Device, results: &[CheckResult]) -> (Cols, Vec<&'static str>) {
     let mut c = match mode {
         UiMode::Expert => Cols::ALL,
-        UiMode::Simple => Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false },
+        UiMode::Simple => Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false, trend: false },
         UiMode::Custom => *custom,
     };
     let mut hidden = vec![];
@@ -245,6 +249,9 @@ fn column_list(c: &Cols, mode: UiMode) -> Vec<Col> {
     v.push(Col::Value);
     if c.unit {
         v.push(Col::Unit);
+    }
+    if c.trend {
+        v.push(Col::Trend);
     }
     if c.raw {
         v.push(Col::Raw);
@@ -292,6 +299,8 @@ pub struct TableOpts<'a> {
     pub changed: &'a std::collections::HashMap<usize, String>,
     /// Is writing enabled for this device? (colours the write button)
     pub write_on: bool,
+    /// Values read during the live view, for the curves.
+    pub history: Option<&'a History>,
 }
 
 pub struct TableOut {
@@ -304,12 +313,14 @@ pub struct TableOut {
     pub moved: Option<(usize, usize)>,
     /// Row whose raw value was clicked (opens the readings table).
     pub open_raw: Option<usize>,
+    /// Row whose curve was clicked.
+    pub open_trend: Option<usize>,
 }
 
 /// Draws the table. Edits are made directly in `dev`.
 pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut {
     let lang = o.lang;
-    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None };
+    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None, open_trend: None };
     let base = dev.conn.address_base.min(1);
     let dev_id = dev.id;
     let cols = column_list(&o.cols, o.mode);
@@ -507,6 +518,17 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Unit => {
                                     ui.add(egui::TextEdit::singleline(&mut c.unit).desired_width(f32::INFINITY));
+                                }
+                                Col::Trend => {
+                                    if !plottable(c) {
+                                        ui.label(RichText::new("—").color(grey())).on_hover_text(lang.pick("Pas de courbe pour un texte, un hexa ou un mot affiché en bits", "No curve for text, hex or a word shown as bits"));
+                                    } else if let Some(q) = o.history.and_then(|h| h.get(&Key::of(c))) {
+                                        if crate::trend::sparkline(ui, q, lang).clicked() {
+                                            out.open_trend = Some(i);
+                                        }
+                                    } else {
+                                        ui.label(RichText::new("·").color(grey()));
+                                    }
                                 }
                                 Col::Raw => {
                                     let raw = r.map(|r| r.raw.iter().map(|w| format!("{w:04X}")).collect::<Vec<_>>().join(" ")).unwrap_or_default();

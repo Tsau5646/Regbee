@@ -7,6 +7,19 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 
 ## Unreleased
 
+### Device profiles
+- A library of profiles shared by every project: a table and its groups, with manufacturer, model, firmware and source.
+- New "Device profiles" window (Tools): search, apply, import, export, delete. Applying a profile first lists the rows it will add and skip.
+- They replace the table templates. Templates saved in a project are still listed, and can be copied to the library.
+- `regbee verify` also accepts a profile.
+
+### Trends
+- "Trend" column: a curve of the values read for each row (Expert and Custom modes).
+- Click to enlarge: values on hover, CSV export. The last 300 points are kept, in memory only.
+
+### Compatibility
+- The project file format does not change.
+
 ### Fixes
 - Writes: the device's confirmation is now checked. FC05 and FC06 must echo the request, FC16 its address and quantity. Any other answer is reported as "inconsistent write confirmation" instead of a confirmed write.
 - FC16: fewer than 1 or more than 123 registers is refused before anything is sent (the frame used to be malformed above 127).

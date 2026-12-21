@@ -6,7 +6,9 @@
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText};
 use regbee::prefs::{colon, quoted, tr, Lang, Prefs, Theme, UiMode};
 use regbee::decode::*;
+use regbee::history::{self, History};
 use regbee::probe::{probe, ProbeOptions};
+use regbee::profile::Profile;
 use regbee::compare;
 use regbee::project::*;
 use regbee::protocol::{describe_request, Client, Exchange};
@@ -39,6 +41,10 @@ mod aqua;
 mod bits;
 #[path = "../gui/finder.rs"]
 mod finder;
+#[path = "../gui/profiles.rs"]
+mod profiles;
+#[path = "../gui/trend.rs"]
+mod trend;
 use aqua::{AquaUi, Gel};
 
 /// Border between the sidebar and the content (stronger than ordinary separators).
@@ -189,10 +195,14 @@ struct Rt {
     last: Option<Instant>,
     error: Option<String>,
     diag: Diag,
+    /// Values read, for the curves.
+    history: History,
 }
 
 struct LiveData {
     results: Vec<CheckResult>,
+    /// Numbers to plot, tied to the rows that were actually read.
+    samples: Vec<(history::Key, Option<f64>)>,
     cycle_ms: f64,
     connect_ms: Option<f64>,
     /// True if this connection replaces one lost during the same reading session
@@ -405,7 +415,8 @@ fn live_loop(conn: Conn, id: u64, l: (Arc<Mutex<Vec<Check>>>, Arc<AtomicU64>, Ar
             client = None;
         }
         let cycle_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let _ = tx.send(Msg::Live(id, Ok(LiveData { results: res, cycle_ms, connect_ms: connect_ms.take(), reconnected: std::mem::take(&mut reconnected) })));
+        let samples = history::samples(&list, &res);
+        let _ = tx.send(Msg::Live(id, Ok(LiveData { results: res, samples, cycle_ms, connect_ms: connect_ms.take(), reconnected: std::mem::take(&mut reconnected) })));
         ctx.request_repaint();
         if once {
             break;
@@ -493,8 +504,9 @@ struct App {
     explore: Option<u64>,
     /// "Scan the table" window: settings, running scan and results to tick.
     ex: explore::ExploreState,
-    template_name: Option<String>,
-    templates_open: bool,
+    profiles: profiles::State,
+    /// Enlarged curve: (device, series).
+    trend_dlg: Option<(u64, history::Key)>,
     hex_open: bool,
     hex: String,
     hex_dec: DecodeSettings,
@@ -573,8 +585,8 @@ impl App {
             add_conn,
             explore: None,
             ex: explore::ExploreState::default(),
-            template_name: None,
-            templates_open: false,
+            profiles: Default::default(),
+            trend_dlg: None,
             hex_open: false,
             hex: "00 01 00 00 00 07 11 03 04 42 F6 E9 79".into(),
             hex_dec: DecodeSettings { dec2hex: false, bits: 32, kind: regbee::conv::NumKind::Float, order: ByteOrder::Abcd, scale: 1.0, offset: 0.0, dec_text: String::new(), expected: String::new(), tolerance: 0.001, skip: 0 },
@@ -742,6 +754,7 @@ impl App {
                     rt.last = Some(Instant::now());
                     match r {
                         Ok(data) => {
+                            rt.history.record(history::now(), &data.samples);
                             let d = &mut rt.diag;
                             d.cycles += 1;
                             if data.connect_ms.is_some() {
@@ -792,6 +805,7 @@ impl App {
                             }
                         }
                         Err(e) => {
+                            rt.history.cut(history::now());
                             rt.status = Some(Status::Offline);
                             rt.diag.conn_errors += 1;
                             rt.diag.last_error = Some((e.clone(), Instant::now()));
@@ -861,6 +875,21 @@ impl App {
         added
     }
 
+    fn apply_profile(&mut self, p: &Profile) {
+        let Some(id) = self.selected else { return };
+        let Some(d) = self.project.device_mut(id) else { return };
+        let done = p.apply(d);
+        let n = d.table.len();
+        if let Some(rt) = self.rt.get_mut(&id) {
+            if rt.results.len() != n {
+                rt.results.clear();
+            }
+        }
+        self.sync_live();
+        self.mark_dirty();
+        self.status = format!("{} {}{} {} {}", tr("Profil", "Profile"), quoted(&p.name), colon(), done.added.len(), tr("ligne(s) ajoutée(s).", "row(s) added."));
+    }
+
     fn sync_live(&self) {
         if let Some(l) = &self.live {
             if let Some(d) = self.project.device(l.dev) {
@@ -874,6 +903,10 @@ impl App {
         self.stop_live();
         let Some(d) = self.project.device(id) else { return };
         let (conn, table) = (d.conn.clone(), d.table.clone());
+        // a curve only joins the points of one reading session
+        if let Some(rt) = self.rt.get_mut(&id) {
+            rt.history.cut(history::now());
+        }
         let l = Live { dev: id, once, stop: Arc::new(AtomicBool::new(false)), checks: Arc::new(Mutex::new(table)), interval_ms: Arc::new(AtomicU64::new((self.interval_s * 1000.0) as u64)) };
         let (c, i, s) = (l.checks.clone(), l.interval_ms.clone(), l.stop.clone());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
@@ -1756,8 +1789,8 @@ impl App {
                 if item(ui, t("Décodeur de trame hexa", "Hex frame decoder"), None, true) {
                     self.hex_open = true;
                 }
-                if item(ui, t("Gérer les modèles de table", "Manage table templates"), None, true) {
-                    self.templates_open = true;
+                if item(ui, t("Profils d'équipements", "Device profiles"), None, true) {
+                    self.profiles.open();
                 }
             });
             ui.menu_button(t("Aide", "Help"), |ui| {
@@ -2049,23 +2082,12 @@ impl App {
                     self.explore = Some(id);
                     ui.close();
                 }
-                ui.menu_button(tr("Appliquer un modèle", "Apply a template"), |ui| {
-                    if self.project.templates.is_empty() {
-                        ui.label(RichText::new(tr("Aucun modèle enregistré", "No saved template")).color(grey()));
-                    }
-                    for t in self.project.templates.clone() {
-                        if ui.gel(format!("{} ({} {})", t.name, t.rows.len(), tr("lignes", "rows"))).clicked() {
-                            for r in t.rows {
-                                if !dev.table.iter().any(|c| c.zone == r.zone && c.address == r.address) {
-                                    dev.table.push(r);
-                                }
-                            }
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.add_enabled(!dev.table.is_empty(), Gel::new(tr("Enregistrer cette table comme modèle…", "Save this table as a template…"))).clicked() {
-                    self.template_name = Some(dev.name.clone());
+                if ui.gel(tr("Appliquer un profil…", "Apply a profile…")).clicked() {
+                    self.profiles.open();
+                    ui.close();
+                }
+                if ui.add_enabled(!dev.table.is_empty(), Gel::new(tr("Enregistrer cette table comme profil…", "Save this table as a profile…"))).clicked() {
+                    self.profiles.save_table(Profile::from_device(&dev.name, &dev));
                     ui.close();
                 }
             });
@@ -2104,7 +2126,7 @@ impl App {
             if mode == UiMode::Custom {
                 ui.separator();
                 let cc = &mut self.prefs.custom_cols;
-                for (flag, fr, en) in [(&mut cc.zone, "Zone", "Zone"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef./décalage", "Scale/offset"), (&mut cc.unit, "Unité", "Unit"), (&mut cc.raw, "Brut", "Raw")] {
+                for (flag, fr, en) in [(&mut cc.zone, "Zone", "Zone"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef./décalage", "Scale/offset"), (&mut cc.unit, "Unité", "Unit"), (&mut cc.raw, "Brut", "Raw"), (&mut cc.trend, "Tendance", "Trend")] {
                     changed |= ui.gel_check(flag, lang.pick(fr, en)).changed();
                 }
             }
@@ -2131,7 +2153,7 @@ impl App {
                 }
             }
         }
-        let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id) };
+        let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history) };
         if dev.table.is_empty() {
             ui.add_space(20.0);
             ui.label(RichText::new(self.t("Table vide. Utilise « + Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “+ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
@@ -2145,6 +2167,9 @@ impl App {
             if let Some(c) = dev.table.get(i) {
                 self.write_dlg = Some(WriteDlg { dev: id, check: Some(c.clone()), text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
             }
+        }
+        if let Some(c) = tout.open_trend.and_then(|i| dev.table.get(i)) {
+            self.trend_dlg = Some((id, history::Key::of(c)));
         }
         if let Some(i) = tout.toggle_pin {
             if let Some(c) = dev.table.get(i) {
@@ -2177,6 +2202,13 @@ impl App {
         if reset_diag {
             if let Some(rt) = self.rt.get_mut(&id) {
                 rt.diag = Diag::default();
+            }
+        }
+
+        // other connection settings may reach another device: its curves start again
+        if dev.conn != orig.conn {
+            if let Some(rt) = self.rt.get_mut(&id) {
+                rt.history.clear();
             }
         }
 
@@ -2676,59 +2708,38 @@ impl App {
             }
         }
 
-        // ---- Save as template
-        if let Some(mut name) = self.template_name.take() {
-            let mut keep = true;
-            let mut win_open = true;
-            OsWindow::new(tr("Enregistrer comme modèle", "Save as template")).id_salt("tpl_save").open(&mut win_open).resizable(false).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Nom du modèle :", "Template name:"));
-                    ui.text_edit_singleline(&mut name);
-                });
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!name.trim().is_empty(), Gel::new(tr("Enregistrer", "Save")).primary()).clicked() {
-                        if let Some(d) = self.selected.and_then(|id| self.project.device(id)) {
-                            let rows = d.table.clone();
-                            self.project.templates.retain(|t| t.name != name.trim());
-                            self.project.templates.push(Template { name: name.trim().to_string(), rows });
-                            self.status = format!("{} {} {}.", tr("Modèle", "Template"), quoted(name.trim()), tr("enregistré", "saved"));
-                            self.dirty = true;
-                        }
-                        keep = false;
+        // ---- Device profiles
+        let device = self.selected.and_then(|id| self.project.device(id));
+        for action in self.profiles.show(ctx, device, &self.project.templates, self.prefs.lang) {
+            match action {
+                profiles::Action::Apply(p) => self.apply_profile(&p),
+                profiles::Action::DeleteTemplate(i) => {
+                    if i < self.project.templates.len() {
+                        self.project.templates.remove(i);
+                        self.mark_dirty();
                     }
-                    if ui.gel(tr("Annuler", "Cancel")).clicked() {
-                        keep = false;
-                    }
-                });
-            });
-            // closing the window means "Cancel"
-            if keep && win_open {
-                self.template_name = Some(name);
+                }
+                profiles::Action::Status(m) => self.status = m,
             }
         }
 
-        // ---- Template manager
-        if self.templates_open {
-            let mut open = true;
-            let mut del = None;
-            OsWindow::new(tr("Modèles de table", "Table templates")).open(&mut open).show(ctx, |ui| {
-                if self.project.templates.is_empty() {
-                    ui.label(RichText::new(tr("Aucun modèle. Depuis un appareil : + Ajouter des lignes > Enregistrer cette table comme modèle.", "No template. From a device: + Add rows > Save this table as a template.")).color(grey()));
+        // ---- Enlarged curve
+        if let Some((id, key)) = self.trend_dlg.clone() {
+            let row = self.project.device(id).and_then(|d| d.table.iter().find(|c| history::Key::of(c) == key));
+            let (name, unit) = row.map(|c| (c.name.clone(), c.unit.clone())).unwrap_or_default();
+            let mut open = self.project.device(id).is_some();
+            let history = self.rt.get(&id).map(|r| &r.history);
+            if let Some(csv) = trend::window(ctx, &mut open, &name, &unit, history, &key, self.prefs.lang) {
+                if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("regbee-trend.csv").save_file() {
+                    self.status = match std::fs::write(&path, csv) {
+                        Ok(()) => format!("{} {}", tr("Courbe exportée :", "Trend exported:"), path.display()),
+                        Err(e) => format!("{} {e}", tr("Export impossible :", "Export failed:")),
+                    };
                 }
-                for (i, t) in self.project.templates.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} — {} {}", t.name, t.rows.len(), tr("ligne(s)", "row(s)")));
-                        if ui.gel_small("×").clicked() {
-                            del = Some(i);
-                        }
-                    });
-                }
-            });
-            if let Some(i) = del {
-                self.project.templates.remove(i);
-                self.dirty = true;
             }
-            self.templates_open = open;
+            if !open {
+                self.trend_dlg = None;
+            }
         }
 
         // ---- Frame decoder
