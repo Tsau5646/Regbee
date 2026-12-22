@@ -262,6 +262,7 @@ enum Msg {
     WizTested(Vec<WizTest>),
     Ping(u64, Result<f64, String>),
     Live(u64, Result<LiveData, String>),
+    Peek(Peek),
     LiveStopped(u64),
     /// Table scan finished: report, re-reads, number of addresses requested per zone.
     Explored(u64, Result<(regbee::probe::Report, Vec<explore::Pass>, u32), String>),
@@ -297,7 +298,16 @@ struct JEntry {
 const JOURNAL_MAX: usize = 1000;
 
 /// Row pinned for comparison: (device, zone, wire address).
-type PinKey = (u64, String, u16);
+type PinKey = (u64, String, u16, Option<u8>);
+
+/// Identity of a row for the comparison: several rows may follow bits of one register.
+fn pin_key(dev: u64, c: &Check) -> PinKey {
+    (dev, c.zone.clone(), c.address, c.single_bit())
+}
+
+fn pinned_row(c: &Check, k: &PinKey) -> bool {
+    c.zone == k.1 && c.address == k.2 && c.single_bit() == k.3
+}
 
 /// Snapshot: values shown when "Freeze" was pressed.
 struct Snap {
@@ -345,6 +355,35 @@ struct Live {
     stop: Arc<AtomicBool>,
     checks: Arc<Mutex<Vec<Check>>>,
     interval_ms: Arc<AtomicU64>,
+    /// Extra registers to read for the readings window: (zone, address).
+    peek: Arc<Mutex<Option<(String, u16)>>>,
+}
+
+/// Registers read from a row's address for the readings window, so that a 16-bit row can still
+/// be looked at as 32 or 64 bits.
+struct Peek {
+    dev: u64,
+    zone: String,
+    address: u16,
+    /// Empty while the read is running or if it failed.
+    regs: Vec<u16>,
+    error: Option<String>,
+}
+
+/// Reads 4 registers, or fewer if the device refuses the following ones.
+fn read_ahead(c: &mut Client, dev: u64, zone: &str, address: u16) -> Peek {
+    let fc = if zone.starts_with("in") { regbee::protocol::FC_READ_INPUT } else { regbee::protocol::FC_READ_HOLDING };
+    let mut error = None;
+    for n in [4u16, 2, 1] {
+        if address.checked_add(n - 1).is_none() {
+            continue;
+        }
+        match c.read_regs(fc, address, n) {
+            Ok(regs) => return Peek { dev, zone: zone.into(), address, regs, error: None },
+            Err(e) => error = Some(e.to_string()),
+        }
+    }
+    Peek { dev, zone: zone.into(), address, regs: vec![], error }
 }
 
 enum Confirm {
@@ -372,9 +411,12 @@ fn sleep_or_stop(stop: &AtomicBool, ms: u64) {
     }
 }
 
+/// Shared with the live thread: rows, interval, stop flag, extra registers to read.
+type LiveShared = (Arc<Mutex<Vec<Check>>>, Arc<AtomicU64>, Arc<AtomicBool>, Arc<Mutex<Option<(String, u16)>>>);
+
 /// Repeated reading of a device table (live view).
-fn live_loop(conn: Conn, id: u64, l: (Arc<Mutex<Vec<Check>>>, Arc<AtomicU64>, Arc<AtomicBool>), once: bool, tx: Sender<Msg>, ctx: egui::Context) {
-    let (checks, interval, stop) = l;
+fn live_loop(conn: Conn, id: u64, l: LiveShared, once: bool, tx: Sender<Msg>, ctx: egui::Context) {
+    let (checks, interval, stop, peek) = l;
     let mut client: Option<Client> = None;
     let mut connect_ms: Option<f64> = None;
     let mut was_connected = false;
@@ -409,6 +451,10 @@ fn live_loop(conn: Conn, id: u64, l: (Arc<Mutex<Vec<Check>>>, Arc<AtomicU64>, Ar
                 break 'outer;
             }
             res.push(run_check(client.as_mut().unwrap(), ch));
+        }
+        let ahead = peek.lock().unwrap().clone();
+        if let Some((zone, address)) = ahead {
+            let _ = tx.send(Msg::Peek(read_ahead(client.as_mut().unwrap(), id, &zone, address)));
         }
         // No answer at all: reconnect on the next cycle.
         if !res.is_empty() && !res.iter().any(responded) {
@@ -454,7 +500,7 @@ fn reread_pass(c: &mut Client, ranges: &[(regbee::probe::Zone, Vec<(u16, u16)>)]
 }
 
 fn new_check(n: usize) -> Check {
-    Check { name: format!("{} {n}", tr("Ligne", "Row")), zone: "holding".into(), address: 0, format: DataFormat::U16, order: ByteOrder::Abcd, count: None, scale: 1.0, offset: 0.0, group: String::new(), addr_style: Default::default(), unit: String::new(), bits: false }
+    Check { name: format!("{} {n}", tr("Ligne", "Row")), zone: "holding".into(), address: 0, format: DataFormat::U16, order: ByteOrder::Abcd, count: None, scale: 1.0, offset: 0.0, group: String::new(), addr_style: Default::default(), unit: String::new(), bits: false, bit: None }
 }
 
 /// Settings of the frame decoder / hex ⇄ decimal converter.
@@ -528,6 +574,8 @@ struct App {
     write_on: HashSet<u64>,
     write_dlg: Option<WriteDlg>,
     raw_dlg: Option<(u64, usize)>,
+    /// Extra registers shown in the readings window.
+    peek: Option<Peek>,
     refresh_after_write: Option<u64>,
     /// Incremented to reset the column widths.
     width_gen: u32,
@@ -605,6 +653,7 @@ impl App {
             write_on: HashSet::new(),
             write_dlg: None,
             raw_dlg: None,
+            peek: None,
             refresh_after_write: None,
             width_gen: 0,
         }
@@ -814,6 +863,12 @@ impl App {
                         }
                     }
                 }
+                Msg::Peek(p) => {
+                    // ignore an answer that arrives after the window moved on or closed
+                    if self.raw_dlg.is_some_and(|(id, _)| id == p.dev) {
+                        self.peek = Some(p);
+                    }
+                }
                 Msg::LiveStopped(id) => {
                     if self.live.as_ref().map(|l| l.dev == id && l.once).unwrap_or(false) {
                         self.live = None;
@@ -823,6 +878,12 @@ impl App {
                     Ok((report, passes, span)) => {
                         let table = self.project.device(id).map(|d| d.table.clone()).unwrap_or_default();
                         self.ex.finish(id, &report, &passes, span, &table);
+                        // compare with the profiles shipped with Regbee (never the user's own)
+                        let base = self.project.device(id).map(|d| d.conn.address_base.min(1) as u32).unwrap_or(0);
+                        let from = self.ex.from.max(base) - base;
+                        let range = (from as u16, (from + span.saturating_sub(1)).min(65535) as u16);
+                        let identity: Vec<String> = report.device_id.iter().flatten().map(|o| o.value.clone()).collect();
+                        self.ex.recognize(&regbee::official::profiles(), range, &identity);
                         let partial = report.zones.iter().any(|z| !z.complete);
                         self.status = if partial {
                             tr("Scan incomplet : coche ce qui t'intéresse dans la liste.", "Scan incomplete: tick what you want in the list.").into()
@@ -862,7 +923,7 @@ impl App {
         let mut added = 0;
         if let Some(d) = self.project.device_mut(id) {
             for r in rows {
-                if !d.table.iter().any(|c| c.zone == r.zone && c.address == r.address) {
+                if !d.table.iter().any(|c| c.zone == r.zone && c.address == r.address && c.single_bit() == r.single_bit()) {
                     d.table.push(r);
                     added += 1;
                 }
@@ -907,10 +968,10 @@ impl App {
         if let Some(rt) = self.rt.get_mut(&id) {
             rt.history.cut(history::now());
         }
-        let l = Live { dev: id, once, stop: Arc::new(AtomicBool::new(false)), checks: Arc::new(Mutex::new(table)), interval_ms: Arc::new(AtomicU64::new((self.interval_s * 1000.0) as u64)) };
-        let (c, i, s) = (l.checks.clone(), l.interval_ms.clone(), l.stop.clone());
+        let l = Live { dev: id, once, stop: Arc::new(AtomicBool::new(false)), checks: Arc::new(Mutex::new(table)), interval_ms: Arc::new(AtomicU64::new((self.interval_s * 1000.0) as u64)), peek: Default::default() };
+        let shared = (l.checks.clone(), l.interval_ms.clone(), l.stop.clone(), l.peek.clone());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || live_loop(conn, id, (c, i, s), once, tx, ctx));
+        std::thread::spawn(move || live_loop(conn, id, shared, once, tx, ctx));
         self.live = Some(l);
     }
 
@@ -1105,14 +1166,14 @@ impl App {
     /// Latest displayed value of a row (if the last read succeeded).
     fn current_value(&self, key: &PinKey) -> Option<String> {
         let d = self.project.device(key.0)?;
-        let i = d.table.iter().position(|c| c.zone == key.1 && c.address == key.2)?;
+        let i = d.table.iter().position(|c| pinned_row(c, key))?;
         let r = self.rt.get(&key.0)?.results.get(i)?;
         if r.ok { r.value.clone() } else { None }
     }
 
     fn row_name(&self, key: &PinKey) -> Option<(String, String, String)> {
         let d = self.project.device(key.0)?;
-        let c = d.table.iter().find(|c| c.zone == key.1 && c.address == key.2)?;
+        let c = d.table.iter().find(|c| pinned_row(c, key))?;
         Some((d.name.clone(), c.name.clone(), c.unit.clone()))
     }
 
@@ -1135,7 +1196,7 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             for (id, conn, table) in jobs {
-                let l = (Arc::new(Mutex::new(table)), Arc::new(AtomicU64::new(1000)), Arc::new(AtomicBool::new(false)));
+                let l = (Arc::new(Mutex::new(table)), Arc::new(AtomicU64::new(1000)), Arc::new(AtomicBool::new(false)), Default::default());
                 live_loop(conn, id, l, true, tx.clone(), ctx.clone());
             }
         });
@@ -1195,7 +1256,7 @@ impl App {
                     for d in &self.project.devices {
                         ui.collapsing(d.name.clone(), |ui| {
                             for c in &d.table {
-                                let key = (d.id, c.zone.clone(), c.address);
+                                let key = pin_key(d.id, c);
                                 let mut on = self.pins.contains(&key);
                                 if ui.gel_check(&mut on, &c.name).changed() {
                                     if on {
@@ -1246,13 +1307,60 @@ impl App {
     }
 
     /// Readings of a row: raw registers and all their interpretations.
+    /// Keeps the extra registers of the readings window up to date: through the live view if it
+    /// runs (a serial port can only be opened once), with a single read otherwise.
+    fn sync_peek(&mut self, ctx: &egui::Context, target: Option<(u64, String, u16)>) {
+        if let Some(l) = &self.live {
+            let want = target.as_ref().filter(|t| t.0 == l.dev && !l.once).map(|t| (t.1.clone(), t.2));
+            let through_live = want.is_some();
+            *l.peek.lock().unwrap() = want;
+            if through_live {
+                return;
+            }
+        }
+        let Some((dev, zone, address)) = target else {
+            self.peek = None;
+            return;
+        };
+        if self.peek.as_ref().is_some_and(|p| p.dev == dev && p.zone == zone && p.address == address) {
+            return;
+        }
+        let Some(conn) = self.project.device(dev).map(|d| d.conn.clone()) else { return };
+        self.peek = Some(Peek { dev, zone: zone.clone(), address, regs: vec![], error: None });
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let p = match conn.connect() {
+                Ok(mut c) => {
+                    attach_log(&mut c, dev, &tx, &ctx);
+                    read_ahead(&mut c, dev, &zone, address)
+                }
+                Err(e) => Peek { dev, zone, address, regs: vec![], error: Some(e) },
+            };
+            let _ = tx.send(Msg::Peek(p));
+            ctx.request_repaint();
+        });
+    }
+
     fn raw_window(&mut self, ctx: &egui::Context) {
+        let target = self.raw_dlg.and_then(|(id, row)| {
+            let c = self.project.device(id)?.table.get(row)?;
+            (!c.is_bit_zone()).then(|| (id, c.zone.clone(), c.address))
+        });
+        self.sync_peek(ctx, target);
         let Some((dev_id, row)) = self.raw_dlg else { return };
         let Some(chk) = self.project.device(dev_id).and_then(|d| d.table.get(row)).cloned() else {
             self.raw_dlg = None;
             return;
         };
-        let regs: Vec<u16> = self.rt.get(&dev_id).and_then(|r| r.results.get(row)).map(|r| r.raw.clone()).unwrap_or_default();
+        let mut regs: Vec<u16> = self.rt.get(&dev_id).and_then(|r| r.results.get(row)).map(|r| r.raw.clone()).unwrap_or_default();
+        let own = regs.len();
+        let peek = self.peek.as_ref().filter(|p| p.dev == dev_id && p.zone == chk.zone && p.address == chk.address);
+        let peek_error = peek.and_then(|p| p.error.clone());
+        let reading = !chk.is_bit_zone() && peek.is_none_or(|p| p.regs.is_empty() && p.error.is_none());
+        if let Some(p) = peek.filter(|p| p.regs.len() > regs.len()) {
+            regs = p.regs.clone();
+        }
+        let mut read_again = false;
         let base = self.project.device(dev_id).map(|d| d.conn.address_base.min(1) as usize).unwrap_or(0);
         let pal = style::pal();
         let mut open = true;
@@ -1265,11 +1373,35 @@ impl App {
         let mut toggled: Option<u32> = None;
         OsWindow::new(format!("{} {}", tr("Lectures de la ligne", "Readings of row"), quoted(&chk.name))).id_salt("raw").open(&mut open).default_width(640.0).show(ctx, |ui| {
             if regs.is_empty() {
-                ui.label(RichText::new(tr("Pas encore de lecture pour cette ligne : lance « Lire une fois » ou « Vue en direct ».", "No reading yet for this row: use “Read once” or “Live view”.")).color(grey()));
+                let text = match &peek_error {
+                    Some(e) => format!("{} {e}", tr("Lecture impossible :", "Read failed:")),
+                    None if reading => tr("Lecture en cours…", "Reading…").to_string(),
+                    None => tr("Pas encore de lecture pour cette ligne : lance « Lire une fois » ou « Vue en direct ».", "No reading yet for this row: use “Read once” or “Live view”.").to_string(),
+                };
+                ui.label(RichText::new(text).color(grey()));
+                read_again = !chk.is_bit_zone() && !reading && ui.gel(tr("↻ Relire", "↻ Read again")).clicked();
                 return;
             }
             ui.label(RichText::new(tr("Clique sur une valeur pour l'appliquer à la ligne (format et ordre des octets). La valeur actuellement utilisée est en bleu.", "Click a value to apply it to the row (format and byte order). The value currently in use is in blue.")).small().color(grey()));
             ui.add_space(6.0);
+            if !chk.is_bit_zone() {
+                ui.horizontal_wrapped(|ui| {
+                    let note = if reading {
+                        tr("Lecture des registres suivants…", "Reading the next registers…").to_string()
+                    } else if regs.len() > own {
+                        format!("{} {} {}", tr("La ligne lit", "The row reads"), own, tr("registre(s) : les suivants sont lus en plus, pour voir les lectures sur 32 et 64 bits.", "register(s): the following ones are read too, to show the 32- and 64-bit readings."))
+                    } else if let Some(e) = &peek_error {
+                        format!("{} {e}", tr("Registres suivants illisibles :", "Cannot read the next registers:"))
+                    } else {
+                        String::new()
+                    };
+                    if !note.is_empty() {
+                        ui.label(RichText::new(note).small().color(grey()));
+                    }
+                    read_again = ui.gel_small(tr("↻ Relire", "↻ Read again")).clicked();
+                });
+                ui.add_space(4.0);
+            }
             // ---- raw registers
             ui.label(RichText::new(tr("Registres bruts", "Raw registers")).family(style::semibold()));
             egui::Grid::new(("raw_regs", dev_id, row)).num_columns(4).spacing([18.0, 3.0]).show(ui, |ui| {
@@ -1383,6 +1515,9 @@ impl App {
                 ui.label(RichText::new(ascii).monospace());
             });
         });
+        if read_again {
+            self.peek = None;
+        }
         if let Some((f, o)) = apply {
             if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
                 c.format = f;
@@ -1394,18 +1529,24 @@ impl App {
             self.mark_dirty();
             self.sync_live();
             self.status = format!("{} {}{} {}, {}", tr("Ligne", "Row"), quoted(&chk.name), colon(), f.label(), o.label());
+            // a wider format covers the next addresses: say which rows now read inside it
+            let end = chk.address as u32 + f.regs().unwrap_or(1) as u32;
+            let inside: Vec<String> = self.project.device(dev_id).map(|d| d.table.iter().filter(|c| c.zone == chk.zone && c.address > chk.address && (c.address as u32) < end).map(|c| quoted(&c.name)).collect()).unwrap_or_default();
+            if !inside.is_empty() {
+                self.status += &format!(" · {} {}", tr("à supprimer sans doute, déjà compris dans cette valeur :", "probably to delete, already part of this value:"), inside.join(", "));
+            }
         }
         if show_bits != chk.bits {
             if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
                 c.bits = show_bits;
+                c.bit = None;
             }
             self.mark_dirty();
         }
-        if let (Some(i), Some((nb, kind)), Some(l)) = (toggled, layout, logical) {
-            if let Ok(raw) = regbee::conv::decode_logical(l ^ (1u64 << i), nb, kind) {
-                let text = regbee::conv::scaled(&raw, chk.scale, chk.offset);
-                self.write_dlg = Some(WriteDlg { dev: dev_id, check: Some(chk.clone()), text, gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
-            }
+        if let (Some(i), Some(l)) = (toggled, logical) {
+            let one = Check { bits: true, bit: Some(i as u8), ..chk.clone() };
+            let text = (((l >> i) & 1) ^ 1).to_string();
+            self.write_dlg = Some(WriteDlg { dev: dev_id, check: Some(one), text, gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
         }
         if !open {
             self.raw_dlg = None;
@@ -1422,11 +1563,16 @@ impl App {
         let (mut open, mut enable, mut do_write) = (true, false, false);
         let title = if dlg.check.is_some() { t("Écrire une valeur", "Write a value") } else { t("Activer l'écriture", "Enable writing") };
         let current = dlg.check.as_ref().and_then(|c| {
-            let i = dev.table.iter().position(|x| x.zone == c.zone && x.address == c.address)?;
+            let i = dev.table.iter().position(|x| x.zone == c.zone && x.address == c.address && x.single_bit() == c.single_bit())?;
             let r = self.rt.get(&dev.id)?.results.get(i)?;
             if r.ok { r.value.clone() } else { None }
         });
-        let plan = dlg.check.as_ref().map(|c| wr::plan(c, &dlg.text));
+        // a single-bit write needs the registers: from the table, or from the readings window
+        let regs = dlg.check.as_ref().and_then(|c| {
+            let read = dev.table.iter().enumerate().find(|(_, x)| x.zone == c.zone && x.address == c.address && x.format == c.format);
+            read.and_then(|(i, _)| self.rt.get(&dev.id)?.results.get(i)).map(|r| r.raw.clone()).filter(|r| !r.is_empty())
+        });
+        let plan = dlg.check.as_ref().map(|c| wr::plan_with(c, &dlg.text, regs.as_deref().unwrap_or(&[])));
         OsWindow::new(title).id_salt("write").open(&mut open).resizable(false).show(ctx, |ui| {
             if let Some(c) = &dlg.check {
                 ui.label(RichText::new(format!("{} · {} {}", c.name, table::zone_label(&c.zone), c.address as u32 + dev.conn.address_base.min(1) as u32)).strong());
@@ -2143,11 +2289,11 @@ impl App {
                 }
             }
         });
-        let pinned: Vec<bool> = dev.table.iter().map(|c| self.pins.contains(&(id, c.zone.clone(), c.address))).collect();
+        let pinned: Vec<bool> = dev.table.iter().map(|c| self.pins.contains(&pin_key(id, c))).collect();
         let mut changed: HashMap<usize, String> = HashMap::new();
         if let Some(snap) = &self.snap {
             for (i, c) in dev.table.iter().enumerate() {
-                let (Some(before), Some(Some(now))) = (snap.vals.get(&(id, c.zone.clone(), c.address)), res.get(i).filter(|r| r.ok).map(|r| r.value.as_ref())) else { continue };
+                let (Some(before), Some(Some(now))) = (snap.vals.get(&pin_key(id, c)), res.get(i).filter(|r| r.ok).map(|r| r.value.as_ref())) else { continue };
                 if compare::changed(before, now) {
                     changed.insert(i, before.clone());
                 }
@@ -2162,6 +2308,7 @@ impl App {
         let remove = tout.remove;
         if let Some(i) = tout.open_raw {
             self.raw_dlg = Some((id, i));
+            self.peek = None;
         }
         if let Some(i) = tout.write_row {
             if let Some(c) = dev.table.get(i) {
@@ -2173,7 +2320,7 @@ impl App {
         }
         if let Some(i) = tout.toggle_pin {
             if let Some(c) = dev.table.get(i) {
-                let key = (id, c.zone.clone(), c.address);
+                let key = pin_key(id, c);
                 match self.pins.iter().position(|k| *k == key) {
                     Some(p) => {
                         self.pins.remove(p);
@@ -2696,6 +2843,12 @@ impl App {
                 explore::Action::Add(rows) => {
                     let added = self.append_rows(id, rows);
                     self.status = format!("{} {added} {}", tr("Scan :", "Scan:"), tr("ligne(s) ajoutée(s) à la table.", "row(s) added to the table."));
+                    self.ex.result_dev = None;
+                    self.explore = None;
+                }
+                explore::Action::ApplyProfile(p) => {
+                    self.selected = Some(id);
+                    self.apply_profile(&p);
                     self.ex.result_dev = None;
                     self.explore = None;
                 }

@@ -97,7 +97,9 @@ Puis, dans la fenêtre de Regbee : **+ Ajouter**, Modbus TCP, `127.0.0.1`, port 
 | Courbes : une par ligne, vue agrandie et export CSV (300 derniers points) | colonne **Tendance** (Expert / Personnalisé), clic pour agrandir |
 | Profils d'équipements : bibliothèque commune à tous les projets, import / export | **Outils** › Profils d'équipements |
 | Réglages validés + état de la liaison (qualité sur les 20 dernières requêtes) | carte « Réglages et état de la liaison », bouton **Modifier** |
-| Toutes les lectures des registres bruts (16/32/64 bits, tous les ordres, ASCII) | clic sur la valeur **Brut** d'une ligne |
+| Toutes les lectures des registres bruts (16/32/64 bits, tous les ordres, ASCII), en lisant jusqu'à 4 registres à partir de la ligne | clic sur la valeur **Brut** d'une ligne |
+| Des bits au lieu d'un nombre : tous, ou un seul bit par ligne | colonne **Bit** |
+| Scan de la table d'un appareil, avec suggestion de flottants | **+ Ajouter des lignes** › Scanner la table de l'appareil |
 | Formats : entiers 8–64 bits, float32/64, ASCII, hex ; 4 ordres d'octets (`ABCD` `CDAB` `BADC` `DCBA`) ; coefficient / décalage | colonnes Type, Taille, Ordre, Coef. |
 | Groupes colorés, lignes déplaçables, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, barre de mode |
 | Comparaison avant / après | ☆ puis **Comparer** |

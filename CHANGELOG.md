@@ -17,8 +17,20 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - "Trend" column: a curve of the values read for each row (Expert and Custom modes).
 - Click to enlarge: values on hover, CSV export. The last 300 points are kept, in memory only.
 
+### Bits
+- A "Bit" column replaces "Signal": tick it to show bits instead of a number, all of them or a single one (one row per function, e.g. bit 3 of a status word).
+- Writing a single bit reads the register again just before, so the other bits are kept.
+
+### Readings of a row
+- The window reads up to 4 registers from the row's address, so a 16-bit row can be looked at, and switched to, 32 or 64 bits.
+
+### Scan
+- Pairs of registers that read like a 32-bit float are pointed out; adding them as one row is opt-in.
+- What answers is compared with the profiles shipped with Regbee (never with your own). None is shipped yet.
+
 ### Compatibility
-- The project file format does not change.
+- Projects and profiles made before open as they are. A project with single-bit rows opened in Regbee 0.2 shows them as whole words.
+- CSV tables gain a `bit` column.
 
 ## 0.2.2
 

@@ -41,7 +41,7 @@ pub struct Preview {
 }
 
 fn same_register(a: &Check, b: &Check) -> bool {
-    a.zone == b.zone && a.address == b.address && a.format == b.format
+    a.zone == b.zone && a.address == b.address && a.format == b.format && a.single_bit() == b.single_bit()
 }
 
 impl Profile {

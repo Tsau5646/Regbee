@@ -20,6 +20,8 @@ pub struct WritePlan {
     /// Raw value (before scale/offset), for display.
     pub raw: f64,
     pub notes: Vec<String>,
+    /// Single-bit write inside registers: `bit` is the wanted state of this bit.
+    pub one_bit: Option<u8>,
 }
 
 impl WritePlan {
@@ -59,20 +61,52 @@ pub fn writable(c: &Check) -> Result<(), String> {
     }
 }
 
+/// Registers with one bit of the value set or cleared, the other bits untouched.
+fn with_bit(c: &Check, current: &[u16], n: u8, on: bool) -> Option<Vec<u16>> {
+    let (width, _) = crate::conv::int_layout(c.format)?;
+    if width == 8 {
+        let shift = if matches!(c.format, DataFormat::U8Hi | DataFormat::I8Hi) { n + 8 } else { n };
+        let old = *current.first()?;
+        return Some(vec![old & !(1 << shift) | ((on as u16) << shift)]);
+    }
+    let old = crate::conv::logical_from_regs(current, c.format, c.order)?;
+    let new = old & !(1u64 << n) | ((on as u64) << n);
+    // the byte order is its own inverse
+    Some(crate::conv::regs_from_pattern(crate::conv::reorder(new, width, c.order), width))
+}
+
+fn parse_bit(text: &str) -> Option<bool> {
+    match text.to_lowercase().as_str() {
+        "1" | "on" | "true" | "vrai" => Some(true),
+        "0" | "off" | "false" | "faux" => Some(false),
+        _ => None,
+    }
+}
+
+/// Like [`plan`], with the registers currently read: needed to change a single bit of a register.
+pub fn plan_with(c: &Check, text: &str, current: &[u16]) -> Result<WritePlan, String> {
+    let Some(n) = c.single_bit() else { return plan(c, text) };
+    writable(c)?;
+    let on = parse_bit(text.trim()).ok_or_else(|| tr("Un bit vaut 0 ou 1.", "A bit is 0 or 1.").to_string())?;
+    let regs = with_bit(c, current, n, on).ok_or_else(|| tr("Lis d'abord la ligne : les autres bits doivent être conservés.", "Read the row first: the other bits must be kept.").to_string())?;
+    let fc = if regs.len() == 1 { FC_WRITE_REG } else { FC_WRITE_REGS };
+    let notes = vec![tr("Seul ce bit change : les autres sont relus juste avant l'envoi puis réécrits tels quels.", "Only this bit changes: the others are read again just before sending, then written back unchanged.").into()];
+    Ok(WritePlan { fc, address: c.address, regs, bit: on, raw: on as u8 as f64, notes, one_bit: Some(n) })
+}
+
 /// Converts the typed text (displayed value, with scale and offset) into a write frame.
 pub fn plan(c: &Check, text: &str) -> Result<WritePlan, String> {
     writable(c)?;
+    if c.single_bit().is_some() {
+        return Err(tr("Lis d'abord la ligne : les autres bits doivent être conservés.", "Read the row first: the other bits must be kept.").into());
+    }
     let t = text.trim();
     if t.is_empty() {
         return Err(tr("Saisis la valeur à écrire.", "Enter the value to write.").into());
     }
     if c.zone == "coil" {
-        let bit = match t.to_lowercase().as_str() {
-            "1" | "on" | "true" | "vrai" => true,
-            "0" | "off" | "false" | "faux" => false,
-            _ => return Err(tr("Une bobine (coil) vaut 0 ou 1.", "A coil is 0 or 1.").into()),
-        };
-        return Ok(WritePlan { fc: FC_WRITE_COIL, address: c.address, regs: vec![], bit, raw: bit as u8 as f64, notes: vec![] });
+        let bit = parse_bit(t).ok_or_else(|| tr("Une bobine (coil) vaut 0 ou 1.", "A coil is 0 or 1.").to_string())?;
+        return Ok(WritePlan { fc: FC_WRITE_COIL, address: c.address, regs: vec![], bit, raw: bit as u8 as f64, notes: vec![], one_bit: None });
     }
     let v: f64 = t.replace(',', ".").parse().map_err(|_| tr("Valeur non numérique.", "Value is not numeric.").to_string())?;
     if !v.is_finite() {
@@ -96,12 +130,12 @@ pub fn plan(c: &Check, text: &str) -> Result<WritePlan, String> {
         notes.push(tr("Attention : un registre fait 16 bits, l'autre octet sera écrit à 00.", "Warning: a register is 16 bits, the other byte will be written as 00.").into());
     }
     let fc = if regs.len() == 1 { FC_WRITE_REG } else { FC_WRITE_REGS };
-    Ok(WritePlan { fc, address: c.address, regs, bit: false, raw, notes })
+    Ok(WritePlan { fc, address: c.address, regs, bit: false, raw, notes, one_bit: None })
 }
 
 /// Displayed value expected when reading back what will be written.
 pub fn shown_after(c: &Check, p: &WritePlan) -> String {
-    if c.zone == "coil" {
+    if c.zone == "coil" || p.one_bit.is_some() {
         return (p.bit as u8).to_string();
     }
     match decode(&p.regs, c.format, c.order).ok().and_then(|v| v.as_f64()) {
@@ -130,6 +164,22 @@ fn read_raw(client: &mut Client, c: &Check) -> Result<Vec<u16>, String> {
 pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reversible: bool) -> Vec<Step> {
     let mut steps = vec![];
     let mut step = |text: String, ok: bool| steps.push(Step { text, ok });
+    // one bit: the frame is rebuilt from a fresh read, so the other bits are not overwritten
+    // with the values of an older read
+    let fresh;
+    let p = match p.one_bit {
+        Some(n) => match read_raw(client, c).and_then(|now| with_bit(c, &now, n, p.bit).ok_or_else(|| tr("registres manquants", "missing registers").to_string())) {
+            Ok(regs) => {
+                fresh = WritePlan { regs, ..p.clone() };
+                &fresh
+            }
+            Err(e) => {
+                step(format!("{} ({e}). {}", tr("Lecture des autres bits impossible", "Cannot read the other bits"), tr("Rien n'a été écrit.", "Nothing was written.")), false);
+                return steps;
+            }
+        },
+        None => p,
+    };
     let expected: Vec<u16> = if c.zone == "coil" { vec![p.bit as u16] } else { p.regs.clone() };
     let old = if reversible {
         match read_raw(client, c) {
@@ -258,6 +308,26 @@ mod tests {
         let coil = check(DataFormat::U16, ByteOrder::Abcd, 1.0, 0.0, "coil");
         assert_eq!(plan(&coil, "on").unwrap().pdu(), vec![5, 0, 10, 0xFF, 0]);
         assert!(plan(&coil, "2").is_err());
+    }
+
+    #[test]
+    fn one_bit_write_keeps_the_other_bits() {
+        for (fmt, order) in [(DataFormat::U16, ByteOrder::Abcd), (DataFormat::U16, ByteOrder::Badc), (DataFormat::U32, ByteOrder::Cdab), (DataFormat::U8Hi, ByteOrder::Abcd)] {
+            let mut c = check(fmt, order, 1.0, 0.0, "holding");
+            c.bits = true;
+            c.bit = Some(2);
+            assert!(plan(&c, "1").is_err(), "needs the current registers");
+            // the device changed since the row was read: the fresh value wins
+            let mut client = Client::new(Box::new(Mock(HashMap::from([(10, 0x8001), (11, 0x0100)]), vec![])), 1);
+            let p = plan_with(&c, "1", &[0, 0]).unwrap();
+            let before = read_raw(&mut client, &c).unwrap();
+            assert!(execute(&mut client, &c, &p, true, false).iter().all(|s| s.ok));
+            let after = read_raw(&mut client, &c).unwrap();
+            let l = |r: &[u16]| crate::conv::logical_from_regs(r, fmt, order).unwrap();
+            assert_eq!(l(&after), l(&before) | 4, "{fmt:?} {order:?}");
+            let others: u32 = before.iter().zip(&after).map(|(a, b)| (a ^ b).count_ones()).sum();
+            assert_eq!(others, 1, "{fmt:?} {order:?}");
+        }
     }
 
     #[test]

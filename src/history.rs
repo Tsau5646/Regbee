@@ -19,6 +19,7 @@ pub struct Key {
     order: &'static str,
     scale: u64,
     offset: u64,
+    bit: Option<u8>,
 }
 
 impl Key {
@@ -32,13 +33,14 @@ impl Key {
             order: if bit { "" } else { c.order.label() },
             scale: if bit { 0 } else { c.scale.to_bits() },
             offset: if bit { 0 } else { c.offset.to_bits() },
+            bit: c.single_bit(),
         }
     }
 }
 
-/// Can the row be drawn as a curve? (not text, raw hex or a word shown bit by bit)
+/// Can the row be drawn as a curve? (not text, raw hex or a word shown as all its bits)
 pub fn plottable(c: &Check) -> bool {
-    c.is_bit_zone() || (!c.bits && !matches!(c.format, DataFormat::Ascii | DataFormat::Hex))
+    c.is_bit_zone() || c.single_bit().is_some() || (!c.bits && !matches!(c.format, DataFormat::Ascii | DataFormat::Hex))
 }
 
 /// Number to plot for a read, `None` if it failed or is not a finite number.
@@ -48,6 +50,9 @@ pub fn value(c: &Check, r: &CheckResult) -> Option<f64> {
     }
     if c.is_bit_zone() {
         return r.raw.first().map(|&b| b as f64);
+    }
+    if let Some(n) = c.single_bit() {
+        return crate::conv::logical_from_regs(&r.raw, c.format, c.order).map(|l| ((l >> n) & 1) as f64);
     }
     let x = decode(&r.raw, c.format, c.order).ok()?.as_f64()?;
     // the same rounding as the value shown in the table

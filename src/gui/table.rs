@@ -137,7 +137,7 @@ enum Col {
     Name,
     Zone,
     Addr,
-    Signal,
+    Bit,
     Kind,
     Size,
     Order,
@@ -157,7 +157,7 @@ impl Col {
             Col::Name => 160.0,
             Col::Zone => 140.0,
             Col::Addr => 96.0,
-            Col::Signal => 118.0,
+            Col::Bit => 96.0,
             Col::Kind => 108.0,
             Col::Size => 120.0,
             Col::Order => 86.0,
@@ -176,7 +176,7 @@ impl Col {
             Col::Name => lang.pick("Nom", "Name"),
             Col::Zone => "Zone",
             Col::Addr => lang.pick("Adresse", "Address"),
-            Col::Signal => "Signal",
+            Col::Bit => "Bit",
             Col::Kind => "Type",
             Col::Size => lang.pick("Taille", "Size"),
             Col::Order => lang.pick("Ordre", "Order"),
@@ -235,8 +235,8 @@ fn column_list(c: &Cols, mode: UiMode) -> Vec<Col> {
     if c.addr {
         v.push(Col::Addr);
     }
-    // digital / analog: always shown, it is the most telling choice for the user
-    v.push(Col::Signal);
+    // bits or number: always shown, it is the most telling choice for the user
+    v.push(Col::Bit);
     if c.fmt {
         v.extend([Col::Kind, Col::Size, Col::Order]);
     }
@@ -259,25 +259,37 @@ fn column_list(c: &Cols, mode: UiMode) -> Vec<Col> {
     v
 }
 
-/// Digital / analog choice. Digital = the value is a word of on/off inputs / outputs: it is shown
-/// as bits in the Value column (16-bit integer format if needed).
-fn signal_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, lang: Lang) {
-    let analog = lang.pick("Analogique", "Analog");
-    let tor = lang.pick("TOR (bits)", "Digital (bits)");
+/// "Bit" column. Ticked: the Value column shows bits instead of a number, either all of them (a
+/// word of on/off inputs / outputs) or a single one (one row per function).
+fn bit_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, lang: Lang) {
     if c.is_bit_zone() {
         // coils / discrete inputs: one bit per address, already on/off
-        ui.add_enabled(false, egui::Label::new(tor)).on_disabled_hover_text(lang.pick("Zone bobines / entrées TOR : chaque adresse est déjà un bit.", "Coil / discrete input zone: each address is already a bit."));
+        let mut on = true;
+        ui.add_enabled_ui(false, |ui| crate::aqua::check(ui, &mut on, "")).response.on_hover_text(lang.pick("Zone bobines / entrées TOR : chaque adresse est déjà un bit.", "Coil / discrete input zone: each address is already a bit."));
         return;
     }
-    egui::ComboBox::from_id_salt(("signal", dev_id, i)).selected_text(if c.bits { tor } else { analog }).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
-        if ui.choice_label(!c.bits, analog).on_hover_text(lang.pick("Mesure, consigne… : affichée en nombre", "Measurement, setpoint…: shown as a number")).clicked() {
-            c.bits = false;
-        }
-        if ui.choice_label(c.bits, tor).on_hover_text(lang.pick("Mot d'entrées / sorties TOR : chaque bit affiché en case (vert = 1)", "Word of digital inputs / outputs: each bit shown as a box (green = 1)")).clicked() {
-            c.bits = true;
+    let tip = lang.pick("Afficher des bits au lieu d'un nombre (entrées / sorties TOR)", "Show bits instead of a number (digital inputs / outputs)");
+    if crate::aqua::check(ui, &mut c.bits, "").on_hover_text(tip).changed() {
+        if !c.bits {
+            c.bit = None;
+        } else if !matches!(regbee::conv::int_layout(c.format), Some((b, _)) if b <= 32) {
             // the bit view needs an 8- to 32-bit integer
-            if !matches!(regbee::conv::int_layout(c.format), Some((b, _)) if b <= 32) {
-                c.format = DataFormat::U16;
+            c.format = DataFormat::U16;
+        }
+    }
+    if !c.bits {
+        return;
+    }
+    let width = regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16) as u8;
+    let all = lang.pick("tous", "all");
+    let shown = c.single_bit().map(|n| format!("Bit {n}")).unwrap_or_else(|| all.to_string());
+    egui::ComboBox::from_id_salt(("bit", dev_id, i)).selected_text(shown).width((ui.available_width() - 6.0).max(40.0)).show_ui(ui, |ui| {
+        if ui.choice_label(c.single_bit().is_none(), all).on_hover_text(lang.pick("Tous les bits, en cases (vert = 1)", "All the bits, as boxes (green = 1)")).clicked() {
+            c.bit = None;
+        }
+        for n in 0..width {
+            if ui.choice_label(c.single_bit() == Some(n), format!("Bit {n}")).clicked() {
+                c.bit = Some(n);
             }
         }
     });
@@ -432,7 +444,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                     });
                                 }
                                 Col::Addr => address_cell(ui, c, dev_id, i, o.addr_mode, base, lang),
-                                Col::Signal => signal_cell(ui, c, dev_id, i, lang),
+                                Col::Bit => bit_cell(ui, c, dev_id, i, lang),
                                 Col::Kind => {
                                     ui.add_enabled_ui(numeric, |ui| {
                                         egui::ComboBox::from_id_salt(("kind", dev_id, i)).selected_text(kind_label(kind, lang)).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
@@ -500,9 +512,16 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Value => {
                                     // row shown as bits (digital I/O in a register): strip of boxes
-                                    let strip = r.filter(|r| r.ok && c.bits).and_then(|r| regbee::conv::logical_from_regs(&r.raw, c.format, c.order).map(|l| (l, regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16)))).filter(|(_, b)| *b <= 32);
+                                    let strip = r.filter(|r| r.ok && c.bits && c.single_bit().is_none()).and_then(|r| regbee::conv::logical_from_regs(&r.raw, c.format, c.order).map(|l| (l, regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16)))).filter(|(_, b)| *b <= 32);
                                     if let Some((l, b)) = strip {
                                         if crate::bits::strip(ui, l, b).clicked() {
+                                            out.open_raw = Some(i);
+                                        }
+                                    } else if let (Some(n), Some(r)) = (c.single_bit(), r.filter(|r| r.ok)) {
+                                        let on = r.value.as_deref() == Some("1");
+                                        let (color, mark) = if on { (green(), "● 1") } else { (grey(), "○ 0") };
+                                        let tip = format!("Bit {n} · {}", lang.pick("cliquer pour voir tout le registre", "click to see the whole register"));
+                                        if ui.add(egui::Label::new(RichText::new(mark).strong().size(15.0).color(color)).sense(egui::Sense::click())).on_hover_text(tip).clicked() {
                                             out.open_raw = Some(i);
                                         }
                                     } else {
@@ -521,7 +540,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Trend => {
                                     if !plottable(c) {
-                                        ui.label(RichText::new("—").color(grey())).on_hover_text(lang.pick("Pas de courbe pour un texte, un hexa ou un mot affiché en bits", "No curve for text, hex or a word shown as bits"));
+                                        ui.label(RichText::new("—").color(grey())).on_hover_text(lang.pick("Pas de courbe pour un texte, un hexa ou un mot affiché avec tous ses bits", "No curve for text, hex or a word shown as all its bits"));
                                     } else if let Some(q) = o.history.and_then(|h| h.get(&Key::of(c))) {
                                         if crate::trend::sparkline(ui, q, lang).clicked() {
                                             out.open_trend = Some(i);
