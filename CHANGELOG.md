@@ -28,6 +28,9 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - Pairs of registers that read like a 32-bit float are pointed out; adding them as one row is opt-in.
 - What answers is compared with the profiles shipped with Regbee (never with your own). None is shipped yet.
 
+### Fix
+- Writing to slave address 0 (broadcast, serial or RTU over TCP) no longer waits for an answer and reports a failure: the frame is sent, followed by the 200 ms turnaround pause. No read-back is offered.
+
 ### Compatibility
 - Projects and profiles made before open as they are. A project with single-bit rows opened in Regbee 0.2 shows them as whole words.
 - CSV tables gain a `bit` column.

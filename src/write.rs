@@ -164,6 +164,18 @@ fn read_raw(client: &mut Client, c: &Check) -> Result<Vec<u16>, String> {
 pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reversible: bool) -> Vec<Step> {
     let mut steps = vec![];
     let mut step = |text: String, ok: bool| steps.push(Step { text, ok });
+    if client.is_broadcast() {
+        // nothing can be read back: no restore, no way to keep the other bits of a register
+        if reversible || p.one_bit.is_some() {
+            step(tr("Impossible en diffusion (adresse 0) : aucun esclave ne peut être relu. Rien n'a été écrit.", "Not possible as a broadcast (address 0): no slave can be read back. Nothing was written.").into(), false);
+            return steps;
+        }
+        match send(client, p) {
+            Ok(()) => step(tr("Écriture diffusée à tous les esclaves. Aucune réponse n'est prévue : vérifie sur les appareils.", "Write broadcast to every slave. No answer is expected: check on the devices.").into(), true),
+            Err(e) => step(format!("{} {e}", tr("Envoi impossible :", "Sending failed:")), false),
+        }
+        return steps;
+    }
     // one bit: the frame is rebuilt from a fresh read, so the other bits are not overwritten
     // with the values of an older read
     let fresh;
@@ -328,6 +340,32 @@ mod tests {
             let others: u32 = before.iter().zip(&after).map(|(a, b)| (a ^ b).count_ones()).sum();
             assert_eq!(others, 1, "{fmt:?} {order:?}");
         }
+    }
+
+    struct Broadcast(Vec<Vec<u8>>);
+    impl Transport for Broadcast {
+        fn request(&mut self, _unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
+            assert_eq!(pdu[0], 6, "nothing but the write is sent");
+            self.0.push(pdu.to_vec());
+            Ok(pdu.to_vec())
+        }
+        fn broadcasts(&self, unit: u8) -> bool {
+            unit == 0
+        }
+    }
+
+    #[test]
+    fn broadcast_write_is_not_read_back() {
+        let c = check(DataFormat::U16, ByteOrder::Abcd, 1.0, 0.0, "holding");
+        let mut client = Client::new(Box::new(Broadcast(vec![])), 0);
+        let p = plan(&c, "42").unwrap();
+        let steps = execute(&mut client, &c, &p, true, false);
+        assert!(steps.len() == 1 && steps[0].ok, "{steps:?}");
+        // a reversible test or a single bit need a read: nothing is sent
+        assert!(!execute(&mut client, &c, &p, true, true)[0].ok);
+        let one = Check { bits: true, bit: Some(1), ..c.clone() };
+        let p = plan_with(&one, "1", &[0]).unwrap();
+        assert!(!execute(&mut client, &one, &p, true, false)[0].ok);
     }
 
     #[test]

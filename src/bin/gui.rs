@@ -763,7 +763,8 @@ impl App {
             match m {
                 Msg::Written(id, steps) => {
                     let ok = steps.iter().all(|s| s.ok);
-                    self.status = if ok { tr("Écriture effectuée et vérifiée.", "Write done and verified.").into() } else { tr("Écriture : voir le détail dans la fenêtre (étape en échec).", "Write: see the details in the window (a step failed).").into() };
+                    let broadcast = self.project.device(id).is_some_and(|d| d.conn.is_broadcast());
+                    self.status = if ok && broadcast { tr("Écriture diffusée, sans confirmation possible.", "Write broadcast, no confirmation possible.").into() } else if ok { tr("Écriture effectuée et vérifiée.", "Write done and verified.").into() } else { tr("Écriture : voir le détail dans la fenêtre (étape en échec).", "Write: see the details in the window (a step failed).").into() };
                     if let Some(d) = self.write_dlg.as_mut().filter(|d| d.dev == id) {
                         d.steps = Some(steps);
                         d.busy = false;
@@ -1632,7 +1633,7 @@ impl App {
                         for n in &p.notes {
                             ui.label(RichText::new(format!("⚠ {n}")).color(orange()));
                         }
-                        if dev.conn.link == Link::Serial && dev.conn.unit == 0 {
+                        if dev.conn.is_broadcast() {
                             ui.label(RichText::new(t("⚠ Esclave 0 = diffusion (broadcast) : aucune réponse ne reviendra.", "⚠ Slave 0 = broadcast: no answer will come back.")).color(orange()));
                         }
                     }
@@ -1642,8 +1643,13 @@ impl App {
                     _ => {}
                 }
                 ui.add_space(4.0);
-                ui.gel_check(&mut dlg.verify, t("Relire pour vérifier", "Read back to check"));
-                ui.gel_check(&mut dlg.reversible, t("Test réversible (écrit, vérifie, puis remet l'ancienne valeur)", "Reversible test (writes, checks, then restores the old value)"));
+                if dev.conn.is_broadcast() {
+                    (dlg.verify, dlg.reversible) = (false, false);
+                }
+                ui.add_enabled_ui(!dev.conn.is_broadcast(), |ui| {
+                    ui.gel_check(&mut dlg.verify, t("Relire pour vérifier", "Read back to check"));
+                    ui.gel_check(&mut dlg.reversible, t("Test réversible (écrit, vérifie, puis remet l'ancienne valeur)", "Reversible test (writes, checks, then restores the old value)"));
+                });
                 ui.add_space(6.0);
                 let ready = matches!(plan, Some(Ok(_))) && !dlg.busy;
                 let label = format!("{} {} {} {}", t("Écrire", "Write"), if dlg.text.trim().is_empty() { "…" } else { dlg.text.trim() }, t("dans", "in"), quoted(&c.name));

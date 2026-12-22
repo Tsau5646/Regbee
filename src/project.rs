@@ -72,6 +72,11 @@ fn one() -> u8 {
 }
 
 impl Conn {
+    /// Address 0 on serial framing: writes go to every slave and none answers.
+    pub fn is_broadcast(&self) -> bool {
+        self.unit == 0 && self.link != Link::Tcp
+    }
+
     pub fn connect(&self) -> Result<Client, String> {
         // Table addresses are always wire addresses (first register = 0).
         // `address_base` (0 or 1) only affects how addresses are typed and shown in the UI.
