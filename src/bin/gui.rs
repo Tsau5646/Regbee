@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 #[path = "../gui/style.rs"]
 mod style;
+#[path = "../gui/select.rs"]
+mod select;
 #[path = "../gui/table.rs"]
 mod table;
 #[path = "../gui/help.rs"]
@@ -388,6 +390,7 @@ fn read_ahead(c: &mut Client, dev: u64, zone: &str, address: u16) -> Peek {
 
 enum Confirm {
     DeleteDevice(u64),
+    DeleteRows(u64, std::collections::BTreeSet<usize>),
     NewProject,
 }
 
@@ -570,6 +573,10 @@ struct App {
     pins: Vec<PinKey>,
     snap: Option<Snap>,
     cmp_open: bool,
+    /// Selected rows of the table shown, the "select by" form and the deletions that can be undone.
+    sel: select::Selection,
+    criteria: select::Criteria,
+    undo: Vec<select::Removed>,
     /// Devices with writing enabled (for the session only, turned off when the project closes).
     write_on: HashSet<u64>,
     write_dlg: Option<WriteDlg>,
@@ -621,6 +628,9 @@ impl App {
             live: None,
             interval_s: 1.0,
             confirm: None,
+            sel: Default::default(),
+            criteria: Default::default(),
+            undo: vec![],
             scan_open: false,
             finder: finder::FinderState::default(),
             serial_ports: ports,
@@ -1101,6 +1111,9 @@ impl App {
                 self.write_dlg = None;
                 self.selected = p.devices.first().map(|d| d.id);
                 self.project = p;
+                // device numbers start again in another project
+                self.undo.clear();
+                self.sel = Default::default();
                 self.rt.clear();
                 self.project_file = Some(path.clone());
                 self.mark_dirty();
@@ -2263,6 +2276,104 @@ impl App {
         });
         ui.separator();
 
+        // Selection of rows
+        self.sel.follow(id, dev.table.len());
+        let mut delete: Option<std::collections::BTreeSet<usize>> = None;
+        let mut undo = false;
+        let can_undo = self.undo.last().is_some_and(|r| r.dev == id);
+        // keys act on the rows only when no field is being typed in
+        if !ui.ctx().egui_wants_keyboard_input() && self.confirm.is_none() {
+            use egui::{Key, Modifiers};
+            let (del, all, none, z) = ui.ctx().input_mut(|i| {
+                let del = !self.sel.rows.is_empty() && (i.consume_key(Modifiers::NONE, Key::Delete) | i.consume_key(Modifiers::NONE, Key::Backspace) | i.consume_key(Modifiers::COMMAND, Key::Backspace));
+                (del, i.consume_key(Modifiers::COMMAND, Key::A), i.consume_key(Modifiers::NONE, Key::Escape), can_undo && i.consume_key(Modifiers::COMMAND, Key::Z))
+            });
+            if del {
+                delete = Some(self.sel.rows.clone());
+            }
+            if all {
+                self.sel.set(0..dev.table.len());
+            }
+            if none {
+                self.sel.clear();
+            }
+            undo |= z;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.gel_popover(tr("Sélectionner", "Select"), |ui| {
+                let n = dev.table.len();
+                ui.horizontal(|ui| {
+                    if ui.gel(tr("Tout", "All")).clicked() {
+                        self.sel.set(0..n);
+                    }
+                    if ui.gel(tr("Rien", "None")).clicked() {
+                        self.sel.clear();
+                    }
+                    if ui.gel(tr("Inverser", "Invert")).clicked() {
+                        let rows: Vec<usize> = (0..n).filter(|i| !self.sel.rows.contains(i)).collect();
+                        self.sel.set(rows);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.gel(tr("Valeur à 0", "Value 0")).clicked() {
+                        self.sel.set(select::zero_rows(&dev.table, res));
+                    }
+                    if ui.gel(tr("En erreur", "In error")).clicked() {
+                        let rows: Vec<usize> = res.iter().enumerate().filter(|(_, r)| !r.ok && res.len() == n).map(|(i, _)| i).collect();
+                        self.sel.set(rows);
+                    }
+                });
+                if !dev.groups.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Groupe :", "Group:"));
+                        for g in &dev.groups {
+                            if ui.gel_small(g.name.clone()).clicked() {
+                                let rows: Vec<usize> = dev.table.iter().enumerate().filter(|(_, c)| c.group == g.name).map(|(i, _)| i).collect();
+                                self.sel.set(rows);
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                let c = &mut self.criteria;
+                ui.horizontal(|ui| {
+                    ui.label("Zone");
+                    for (z, label) in [("", tr("Toutes", "All")), ("holding", "Holding"), ("input", "Input"), ("coil", "Coil"), ("discrete", "Discrete")] {
+                        ui.choice_value(&mut c.zone, z.to_string(), label);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr("Adresse de", "Address from"));
+                    ui.add(egui::TextEdit::singleline(&mut c.from).desired_width(70.0));
+                    ui.label(tr("à", "to"));
+                    ui.add(egui::TextEdit::singleline(&mut c.to).desired_width(70.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr("Nom contient", "Name contains"));
+                    ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(160.0));
+                });
+                if ui.add_enabled(!c.is_empty(), Gel::new(tr("Sélectionner ces lignes", "Select these rows"))).clicked() {
+                    self.sel.set(c.rows(&dev));
+                }
+            });
+            let picked = self.sel.rows.len();
+            if picked > 0 {
+                ui.label(RichText::new(format!("{picked} {}", tr("sélectionnée(s)", "selected"))).strong());
+                if ui.add(Gel::new(tr("Supprimer la sélection", "Delete selection")).stop()).clicked() {
+                    delete = Some(self.sel.rows.clone());
+                }
+                if ui.gel(tr("Désélectionner", "Unselect")).clicked() {
+                    self.sel.clear();
+                }
+            }
+            if can_undo {
+                let n = self.undo.last().map_or(0, |r| r.len());
+                if ui.gel(format!("↶ {} ({n})", tr("Annuler la suppression", "Undo deletion"))).clicked() {
+                    undo = true;
+                }
+            }
+        });
+
         // Table
         let before = dev.table.clone();
         let lang = self.prefs.lang;
@@ -2305,13 +2416,24 @@ impl App {
                 }
             }
         }
-        let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history) };
+        let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history), selected: &self.sel.rows };
         if dev.table.is_empty() {
             ui.add_space(20.0);
             ui.label(RichText::new(self.t("Table vide. Utilise « + Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “+ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
         }
         let tout = table::table_ui(ui, &mut dev, &opts);
-        let remove = tout.remove;
+        if let Some(all) = tout.check_all {
+            self.sel.set(if all { 0..dev.table.len() } else { 0..0 });
+        }
+        if let Some((i, shift)) = tout.check {
+            self.sel.check(i, shift);
+        }
+        if let Some((i, shift, cmd)) = tout.click {
+            self.sel.click(i, shift, cmd);
+        }
+        if let Some(i) = tout.remove {
+            delete = Some([i].into());
+        }
         if let Some(i) = tout.open_raw {
             self.raw_dlg = Some((id, i));
             self.peek = None;
@@ -2346,10 +2468,26 @@ impl App {
                         move_row(&mut rt.results, from, to);
                     }
                 }
+                self.sel.clear();
             }
         }
-        if let Some(i) = remove {
-            dev.table.remove(i);
+        if let Some(rows) = delete {
+            if rows.len() > select::CONFIRM_ABOVE {
+                self.confirm = Some(Confirm::DeleteRows(id, rows));
+            } else {
+                let results = self.rt.get_mut(&id).map(|r| &mut r.results);
+                select::remember(&mut self.undo, select::remove_rows(id, &mut dev.table, results, &rows));
+                self.sel.clear();
+                self.raw_dlg = None;
+            }
+        }
+        if undo {
+            if let Some(removed) = self.undo.pop() {
+                let results = self.rt.get_mut(&id).map(|r| &mut r.results);
+                select::restore_rows(&mut dev.table, results, removed);
+                self.sel.clear();
+                self.raw_dlg = None;
+            }
         }
 
         if reset_diag {
@@ -2912,6 +3050,7 @@ impl App {
         if let Some(c) = &self.confirm {
             let (text, act): (String, u8) = match c {
                 Confirm::DeleteDevice(id) => (format!("{} {} {}", tr("Supprimer", "Delete"), quoted(self.project.device(*id).map(|d| d.name.clone()).unwrap_or_default()), tr("et sa table d'échange ?", "and its exchange table?")), 0),
+                Confirm::DeleteRows(_, rows) => (format!("{} {} {}", tr("Supprimer", "Delete"), rows.len(), tr("lignes de la table ?", "rows from the table?")), 2),
                 Confirm::NewProject => (tr("Vider la liste d'appareils ? (la sauvegarde automatique précédente est conservée dans projet.bak.json)", "Clear the device list? (the previous autosave is kept in projet.bak.json)").into(), 1),
             };
             let mut close = false;
@@ -2947,7 +3086,18 @@ impl App {
                         }
                         self.mark_dirty();
                     }
+                    (2, Some(Confirm::DeleteRows(id, rows))) => {
+                        if let Some(d) = self.project.device_mut(id) {
+                            let results = self.rt.get_mut(&id).map(|r| &mut r.results);
+                            select::remember(&mut self.undo, select::remove_rows(id, &mut d.table, results, &rows));
+                            self.sel.clear();
+                            self.raw_dlg = None;
+                            self.sync_live();
+                            self.mark_dirty();
+                        }
+                    }
                     _ => {
+                        self.undo.clear();
                         if let Some(p) = Project::autosave_path() {
                             let _ = std::fs::copy(&p, p.with_file_name("projet.bak.json"));
                         }
@@ -3077,6 +3227,9 @@ fn key_rows(ctx: &egui::Context, lang: Lang) -> Vec<(String, String)> {
         (shortcut_text(ctx, &SC_LIVE), t("Vue en direct : démarrer / arrêter", "Live view: start / stop")),
         (shortcut_text(ctx, &SC_SIDE), t("Afficher / masquer la liste des appareils", "Show / hide the device list")),
         (shortcut_text(ctx, &SC_KEYS), t("Raccourcis clavier", "Keyboard shortcuts")),
+            (ctx.format_shortcut(&KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::A)), t("Table : tout sélectionner", "Table: select all")),
+            (t("Suppr / Retour arrière", "Delete / Backspace").to_string(), t("Table : supprimer les lignes sélectionnées", "Table: delete the selected rows")),
+            (ctx.format_shortcut(&KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z)), t("Table : annuler la suppression", "Table: undo the deletion")),
         (shortcut_text(ctx, &SC_HELP), t("Documentation", "Documentation")),
         (quit, t("Quitter", "Quit")),
     ]

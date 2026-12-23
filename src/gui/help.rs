@@ -203,6 +203,14 @@ const SECTIONS: &[Sec] = &[
             B::H("Colonnes", "Columns"),
             B::Li("Tire sur la barre à droite d'un titre de colonne pour l'élargir ou la rétrécir. Affichage › Réinitialiser la largeur des colonnes remet tout à zéro.", "Drag the bar on the right of a column title to widen or narrow it. View › Reset column widths puts everything back."),
             B::Li("Une colonne sans aucune information (par exemple Unité) est masquée automatiquement ; le bouton « tout afficher » la rétablit.", "A column with no information at all (for example Unit) is hidden automatically; the “show all” button brings it back."),
+            B::Li(
+                "Sélectionner des lignes : coche leur case (Maj pour une plage), ou clique sur la ligne hors des champs (Maj : plage, Cmd / Ctrl : ajouter). Le bouton « Sélectionner » trie par zone, adresses, nom, groupe, valeur à 0 ou erreur.",
+                "Selecting rows: tick their box (Shift for a range), or click the row outside its fields (Shift: range, Cmd / Ctrl: add). The “Select” button picks by zone, addresses, name, group, value 0 or error.",
+            ),
+            B::Li(
+                "Supprimer : « Supprimer la sélection » ou la touche Suppr. Au-delà de 10 lignes, une confirmation est demandée. « Annuler la suppression » (Cmd / Ctrl+Z) les remet à leur place, tant que Regbee reste ouvert.",
+                "Deleting: “Delete selection” or the Delete key. Above 10 rows, a confirmation is asked. “Undo deletion” (Cmd / Ctrl+Z) puts them back, as long as Regbee stays open.",
+            ),
             B::Li("La colonne des boutons (☆, Écrire, ×) reste collée à droite, même quand le tableau défile.", "The buttons column (☆, Write, ×) stays glued to the right, even when the table scrolls."),
             B::H("Trois modes d'affichage", "Three display modes"),
             B::Li("Simplifié : nom, adresse, format, valeur, unité, état.", "Simple: name, address, format, value, unit, status."),

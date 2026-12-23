@@ -28,6 +28,11 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - Pairs of registers that read like a 32-bit float are pointed out; adding them as one row is opt-in.
 - What answers is compared with the profiles shipped with Regbee (never with your own). None is shipped yet.
 
+### Table rows
+- Several rows can be selected: check boxes, click / Shift / Cmd on a row, or by zone, address range, name, group, value 0 or read error.
+- Delete the selection at once (Delete key); confirmation above 10 rows, and the deletion can be undone (Cmd / Ctrl+Z).
+- Deleting a row no longer clears the values read on the other rows.
+
 ### Fix
 - Writing to slave address 0 (broadcast, serial or RTU over TCP) no longer waits for an answer and reports a failure: the frame is sent, followed by the 200 ms turnaround pause. No read-back is offered.
 - The result messages of the write window are no longer cut off: they wrap onto several lines.

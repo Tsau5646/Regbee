@@ -153,7 +153,7 @@ enum Col {
 impl Col {
     fn width(self) -> f32 {
         match self {
-            Col::Status => 46.0,
+            Col::Status => 70.0,
             Col::Name => 160.0,
             Col::Zone => 140.0,
             Col::Addr => 96.0,
@@ -313,6 +313,7 @@ pub struct TableOpts<'a> {
     pub write_on: bool,
     /// Values read during the live view, for the curves.
     pub history: Option<&'a History>,
+    pub selected: &'a std::collections::BTreeSet<usize>,
 }
 
 pub struct TableOut {
@@ -327,12 +328,18 @@ pub struct TableOut {
     pub open_raw: Option<usize>,
     /// Row whose curve was clicked.
     pub open_trend: Option<usize>,
+    /// Row whose check box was clicked (with Shift held).
+    pub check: Option<(usize, bool)>,
+    /// Row clicked outside its fields: (row, Shift, Cmd / Ctrl).
+    pub click: Option<(usize, bool, bool)>,
+    /// The check box of the header: select everything, or nothing.
+    pub check_all: Option<bool>,
 }
 
 /// Draws the table. Edits are made directly in `dev`.
 pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut {
     let lang = o.lang;
-    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None, open_trend: None };
+    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None, open_trend: None, check: None, click: None, check_all: None };
     let base = dev.conn.address_base.min(1);
     let dev_id = dev.id;
     let cols = column_list(&o.cols, o.mode);
@@ -377,7 +384,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             .id_salt(("regbee-table", dev_id, o.width_gen, sig))
             .striped(true)
             .resizable(true)
-            .sense(egui::Sense::hover())
+            .sense(egui::Sense::click())
             .auto_shrink([false, false])
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
         for (k, c) in cols.iter().enumerate() {
@@ -393,12 +400,21 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             .header(HEAD_H, |mut h| {
                 for c in &cols {
                     h.col(|ui| {
+                        if *c == Col::Status {
+                            ui.add_space(4.0);
+                            let mut all = n > 0 && o.selected.len() == n;
+                            if ui.gel_check(&mut all, "").on_hover_text(lang.pick("Tout sélectionner / désélectionner", "Select / unselect all")).changed() {
+                                out.check_all = Some(all);
+                            }
+                        }
                         ui.label(RichText::new(c.title(lang)).family(crate::style::semibold()).size(12.0).color(grey()));
                     });
                 }
             })
             .body(|body| {
                 body.rows(ROW_H, n, |mut row| {
+                    // rows are clickable (selection): no full-strength hover colour under the text
+                    row.set_hovered(false);
                     let i = row.index();
                     let tint = group_color_fn(&groups, &dev.table[i]);
                     let r = o.results.get(i);
@@ -409,14 +425,19 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     let num_val = numeric && !matches!(kind, Kind::Text | Kind::Hex);
                     // the background is painted in each cell (columns are separated by a small gap)
                     let changed = o.changed.get(&i);
-                    let paint = |ui: &mut egui::Ui, first: bool| paint_row_tint(ui, changed.is_some(), tint, first);
+                    let selected = o.selected.contains(&i);
+                    let paint = |ui: &mut egui::Ui, first: bool| paint_row_tint(ui, changed.is_some(), selected, tint, first);
                     for col in &cols {
                         row.col(|ui| {
                             paint(ui, *col == Col::Status);
                             match col {
                                 Col::Status => {
-                                    // drag handle + read status
-                                    ui.add_space(6.0);
+                                    // selection box, drag handle and read status
+                                    ui.add_space(4.0);
+                                    let mut on = selected;
+                                    if ui.gel_check(&mut on, "").changed() {
+                                        out.check = Some((i, ui.input(|x| x.modifiers.shift)));
+                                    }
                                     let hid = ui.make_persistent_id(("drag", dev_id, i));
                                     ui.dnd_drag_source(hid, i, |ui| {
                                         ui.label(RichText::new("⠿").color(grey())).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
@@ -566,6 +587,10 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     }
                     // drag and drop: insertion mark on the target row, move on release
                     let rr = row.response();
+                    if rr.clicked() {
+                        let m = rr.ctx.input(|x| x.modifiers);
+                        out.click = Some((i, m.shift, m.command));
+                    }
                     if let Some(from) = rr.dnd_release_payload::<usize>() {
                         out.moved = Some((*from, i));
                     } else if rr.dnd_hover_payload::<usize>().is_some() {
@@ -598,8 +623,9 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     // same tint as the rest of the row (group, changed value)
                     let tint = group_color_fn(&groups, &dev.table[i]);
                     let changed = o.changed.contains_key(&i);
+                    let selected = o.selected.contains(&i);
                     row.col(|ui| {
-                        paint_row_tint(ui, changed, tint, false);
+                        paint_row_tint(ui, changed, selected, tint, false);
                         ui.horizontal(|ui| {
                             if o.mode != UiMode::Simple {
                                 let on = o.pinned.get(i).copied().unwrap_or(false);
@@ -639,8 +665,12 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
 
 /// Cell background from the row state: pale orange if the value just changed, otherwise the group
 /// tint (with a solid bar in the group colour on the first cell).
-fn paint_row_tint(ui: &egui::Ui, changed: bool, group: Option<Color32>, first: bool) {
+fn paint_row_tint(ui: &egui::Ui, changed: bool, selected: bool, group: Option<Color32>, first: bool) {
     let rect = ui.max_rect().expand2(egui::vec2(4.0, 1.0));
+    if selected {
+        let a = crate::style::pal().accent;
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 55));
+    }
     if changed {
         ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(245, 158, 11, 60));
     }
