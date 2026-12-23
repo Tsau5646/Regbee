@@ -1665,7 +1665,7 @@ impl App {
                 }
             } else if let Some(steps) = &dlg.steps {
                 for s in steps {
-                    style::status_text(ui, if s.ok { "✔" } else { "✘" }, if s.ok { green() } else { red }, s.text.clone(), false);
+                    style::status_wrapped(ui, if s.ok { "✔" } else { "✘" }, if s.ok { green() } else { red }, s.text.clone());
                 }
                 ui.add_space(6.0);
                 if ui.gel(t("Écrire une autre valeur", "Write another value")).clicked() {

@@ -30,6 +30,7 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 
 ### Fix
 - Writing to slave address 0 (broadcast, serial or RTU over TCP) no longer waits for an answer and reports a failure: the frame is sent, followed by the 200 ms turnaround pause. No read-back is offered.
+- The result messages of the write window are no longer cut off: they wrap onto several lines.
 
 ### Compatibility
 - Projects and profiles made before open as they are. A project with single-bit rows opened in Regbee 0.2 shows them as whole words.
