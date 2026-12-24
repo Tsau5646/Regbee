@@ -36,10 +36,19 @@ impl Selection {
         self.anchor = None;
     }
 
+    /// Rows from the anchor to `i`, in the order shown.
+    fn range(order: &[usize], a: usize, i: usize) -> Vec<usize> {
+        let at = |x| order.iter().position(|&r| r == x);
+        match (at(a), at(i)) {
+            (Some(p), Some(q)) => order[p.min(q)..=p.max(q)].to_vec(),
+            _ => vec![i],
+        }
+    }
+
     /// The check box of a row: toggles it; with Shift, ticks everything since the last one.
-    pub fn check(&mut self, i: usize, shift: bool) {
+    pub fn check(&mut self, i: usize, shift: bool, order: &[usize]) {
         match self.anchor.filter(|_| shift) {
-            Some(a) => self.rows.extend(a.min(i)..=a.max(i)),
+            Some(a) => self.rows.extend(Self::range(order, a, i)),
             None => {
                 if !self.rows.remove(&i) {
                     self.rows.insert(i);
@@ -50,15 +59,15 @@ impl Selection {
     }
 
     /// A click on the row itself, as in a file manager.
-    pub fn click(&mut self, i: usize, shift: bool, cmd: bool) {
+    pub fn click(&mut self, i: usize, shift: bool, cmd: bool, order: &[usize]) {
         match self.anchor.filter(|_| shift) {
             Some(a) => {
                 if !cmd {
                     self.rows.clear();
                 }
-                self.rows.extend(a.min(i)..=a.max(i));
+                self.rows.extend(Self::range(order, a, i));
             }
-            None if cmd => self.check(i, false),
+            None if cmd => self.check(i, false, order),
             None => {
                 self.rows = BTreeSet::from([i]);
                 self.anchor = Some(i);
@@ -164,17 +173,22 @@ mod tests {
     fn gestures() {
         let mut s = Selection::default();
         s.follow(1, 10);
-        s.click(2, false, false);
-        s.click(5, true, false);
+        let all: Vec<usize> = (0..10).collect();
+        s.click(2, false, false, &all);
+        s.click(5, true, false, &all);
         assert_eq!(s.rows.iter().copied().collect::<Vec<_>>(), [2, 3, 4, 5]);
-        s.click(8, false, true);
-        s.click(3, false, true);
+        s.click(8, false, true, &all);
+        s.click(3, false, true, &all);
         assert_eq!(s.rows.iter().copied().collect::<Vec<_>>(), [2, 4, 5, 8]);
-        s.click(0, false, false);
+        s.click(0, false, false, &all);
         assert_eq!(s.rows.len(), 1);
-        s.check(4, false);
-        s.check(6, true);
+        s.check(4, false, &all);
+        s.check(6, true, &all);
         assert_eq!(s.rows.iter().copied().collect::<Vec<_>>(), [0, 4, 5, 6]);
+        // sorted or folded: Shift takes what is between on screen
+        s.click(7, false, false, &[7, 1, 4]);
+        s.click(4, true, false, &[7, 1, 4]);
+        assert_eq!(s.rows.iter().copied().collect::<Vec<_>>(), [1, 4, 7]);
         // another table, or rows added: the positions no longer mean anything
         s.follow(1, 11);
         assert!(s.rows.is_empty());

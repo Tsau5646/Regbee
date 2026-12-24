@@ -30,6 +30,8 @@ mod style;
 mod select;
 #[path = "../gui/table.rs"]
 mod table;
+#[path = "../gui/view.rs"]
+mod view;
 #[path = "../gui/help.rs"]
 mod help;
 #[path = "../gui/explore.rs"]
@@ -286,6 +288,8 @@ struct WriteDlg {
     reversible: bool,
     steps: Option<Vec<wr::Step>>,
     busy: bool,
+    /// Opened by clicking a bit: just a yes / no question, closed once written.
+    quick: bool,
 }
 
 /// Word to type to enable writing on a device.
@@ -577,6 +581,13 @@ struct App {
     sel: select::Selection,
     criteria: select::Criteria,
     undo: Vec<select::Removed>,
+    /// How the table is shown: sort, group bands, folded (device, group).
+    sort: Option<(view::SortBy, bool)>,
+    grouped: bool,
+    folded: HashSet<(u64, String)>,
+    /// Lines on screen, recomputed only when what they depend on changes (not with the values:
+    /// rows must not jump under the pointer).
+    lines: (u64, Vec<view::Line>),
     /// Devices with writing enabled (for the session only, turned off when the project closes).
     write_on: HashSet<u64>,
     write_dlg: Option<WriteDlg>,
@@ -631,6 +642,10 @@ impl App {
             sel: Default::default(),
             criteria: Default::default(),
             undo: vec![],
+            sort: None,
+            grouped: false,
+            folded: Default::default(),
+            lines: (0, vec![]),
             scan_open: false,
             finder: finder::FinderState::default(),
             serial_ports: ports,
@@ -775,7 +790,9 @@ impl App {
                     let ok = steps.iter().all(|s| s.ok);
                     let broadcast = self.project.device(id).is_some_and(|d| d.conn.is_broadcast());
                     self.status = if ok && broadcast { tr("Écriture diffusée, sans confirmation possible.", "Write broadcast, no confirmation possible.").into() } else if ok { tr("Écriture effectuée et vérifiée.", "Write done and verified.").into() } else { tr("Écriture : voir le détail dans la fenêtre (étape en échec).", "Write: see the details in the window (a step failed).").into() };
-                    if let Some(d) = self.write_dlg.as_mut().filter(|d| d.dev == id) {
+                    if ok && self.write_dlg.as_ref().is_some_and(|d| d.dev == id && d.quick) {
+                        self.write_dlg = None;
+                    } else if let Some(d) = self.write_dlg.as_mut().filter(|d| d.dev == id) {
                         d.steps = Some(steps);
                         d.busy = false;
                     }
@@ -1560,7 +1577,7 @@ impl App {
         if let (Some(i), Some(l)) = (toggled, logical) {
             let one = Check { bits: true, bit: Some(i as u8), ..chk.clone() };
             let text = (((l >> i) & 1) ^ 1).to_string();
-            self.write_dlg = Some(WriteDlg { dev: dev_id, check: Some(one), text, gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
+            self.write_dlg = Some(WriteDlg { dev: dev_id, check: Some(one), text, gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
         }
         if !open {
             self.raw_dlg = None;
@@ -1575,6 +1592,7 @@ impl App {
         let red = red();
         let on = self.write_on.contains(&dev.id);
         let (mut open, mut enable, mut do_write) = (true, false, false);
+        let mut cancel = false;
         let title = if dlg.check.is_some() { t("Écrire une valeur", "Write a value") } else { t("Activer l'écriture", "Enable writing") };
         let current = dlg.check.as_ref().and_then(|c| {
             let i = dev.table.iter().position(|x| x.zone == c.zone && x.address == c.address && x.single_bit() == c.single_bit())?;
@@ -1590,7 +1608,9 @@ impl App {
         OsWindow::new(title).id_salt("write").open(&mut open).resizable(false).show(ctx, |ui| {
             if let Some(c) = &dlg.check {
                 ui.label(RichText::new(format!("{} · {} {}", c.name, table::zone_label(&c.zone), c.address as u32 + dev.conn.address_base.min(1) as u32)).strong());
-                ui.label(format!("{} {}  ·  {} {}", t("Appareil :", "Device:"), dev.name, t("valeur actuelle :", "current value:"), current.clone().unwrap_or_else(|| "—".into())));
+                if !dlg.quick {
+                    ui.label(format!("{} {}  ·  {} {}", t("Appareil :", "Device:"), dev.name, t("valeur actuelle :", "current value:"), current.clone().unwrap_or_else(|| "—".into())));
+                }
                 ui.add_space(6.0);
             }
             if !on {
@@ -1610,7 +1630,32 @@ impl App {
                 return;
             }
             let Some(c) = dlg.check.clone() else { return };
-            if dlg.steps.is_none() {
+            if dlg.quick && dlg.steps.is_none() {
+                ui.label(RichText::new(format!("{} {} {} {} ?", t("Passer", "Set"), quoted(&c.name), t("à", "to"), dlg.text)).size(15.0).strong());
+                match plan.as_ref() {
+                    // a single bit of a register is planned again from a fresh read when writing
+                    Some(Ok(p)) => {
+                        ui.label(RichText::new(format!("{} · {}", p.fc_name(), dev.name)).small().color(grey()));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(e).color(red));
+                    }
+                    None => {}
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let ready = matches!(plan, Some(Ok(_))) && !dlg.busy;
+                    if ui.add_enabled(ready, Gel::new(RichText::new(t("Oui, écrire", "Yes, write")).color(Color32::WHITE)).fill(red)).clicked() {
+                        do_write = true;
+                    }
+                    if ui.gel(t("Annuler", "Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+                if dlg.busy {
+                    ui.label(RichText::new(t("Écriture en cours…", "Writing…")).color(grey()));
+                }
+            } else if dlg.steps.is_none() {
                 ui.horizontal(|ui| {
                     ui.label(t("Valeur à écrire :", "Value to write:"));
                     let r = ui.add(egui::TextEdit::singleline(&mut dlg.text).desired_width(140.0));
@@ -1716,7 +1761,7 @@ impl App {
                 });
             }
         }
-        if open {
+        if open && !cancel {
             self.write_dlg = Some(dlg);
         }
     }
@@ -2227,7 +2272,7 @@ impl App {
                     self.write_on.remove(&id);
                     self.status = format!("{} {}", tr("Écriture désactivée pour", "Writing disabled for"), quoted(&dev.name));
                 } else {
-                    self.write_dlg = Some(WriteDlg { dev: id, check: None, text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
+                    self.write_dlg = Some(WriteDlg { dev: id, check: None, text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
                 }
             }
             ui.gel_popover(self.t("Groupes", "Groups"), |ui| {
@@ -2356,9 +2401,39 @@ impl App {
                     self.sel.set(c.rows(&dev));
                 }
             });
+            if !dev.groups.is_empty() {
+                ui.gel_check(&mut self.grouped, tr("Grouper", "Group"));
+                if self.grouped {
+                    if ui.gel_small(tr("Tout plier", "Fold all")).clicked() {
+                        self.folded.extend(dev.groups.iter().map(|g| (id, g.name.clone())).chain([(id, String::new())]));
+                    }
+                    if ui.gel_small(tr("Tout déplier", "Unfold all")).clicked() {
+                        self.folded.retain(|(d, _)| *d != id);
+                    }
+                }
+            }
+            if let Some((by, _)) = self.sort {
+                let name = match by {
+                    view::SortBy::Name => tr("nom", "name"),
+                    view::SortBy::Zone => "zone",
+                    view::SortBy::Address => tr("adresse", "address"),
+                    view::SortBy::Format => "type",
+                    view::SortBy::Group => tr("groupe", "group"),
+                    view::SortBy::Value => tr("valeur", "value"),
+                };
+                if ui.gel_small(format!("× {} {name}", tr("Tri :", "Sorted by"))).on_hover_text(tr("Revenir à l'ordre de la table", "Back to the table's order")).clicked() {
+                    self.sort = None;
+                }
+            }
             let picked = self.sel.rows.len();
             if picked > 0 {
                 ui.label(RichText::new(format!("{picked} {}", tr("sélectionnée(s)", "selected"))).strong());
+                // rows of a folded group are selected too: say so before anything is deleted
+                let shown = view::visible(&self.lines.1);
+                let hidden = self.sel.rows.iter().filter(|i| !shown.contains(i)).count();
+                if hidden > 0 && self.grouped {
+                    ui.label(RichText::new(format!("({} {hidden} {})", tr("dont", "including"), tr("dans des groupes pliés", "in folded groups"))).color(orange()));
+                }
                 if ui.add(Gel::new(tr("Supprimer la sélection", "Delete selection")).stop()).clicked() {
                     delete = Some(self.sel.rows.clone());
                 }
@@ -2416,7 +2491,28 @@ impl App {
                 }
             }
         }
-        let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history), selected: &self.sel.rows };
+        let grouped = self.grouped && !dev.groups.is_empty();
+        let folded: HashSet<String> = self.folded.iter().filter(|(d, _)| *d == id).map(|(_, g)| g.clone()).collect();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (id, dev.table.len(), grouped, self.sort.map(|(b, up)| (b as u8, up))).hash(&mut h);
+            if grouped {
+                let mut f: Vec<&String> = folded.iter().collect();
+                f.sort();
+                f.hash(&mut h);
+                dev.groups.iter().for_each(|g| g.name.hash(&mut h));
+                dev.table.iter().for_each(|c| c.group.hash(&mut h));
+            }
+            // a sort on the values waits for the first reading
+            (self.sort.map(|s| s.0) == Some(view::SortBy::Value) && res.len() == dev.table.len()).hash(&mut h);
+            h.finish()
+        };
+        if key != self.lines.0 {
+            self.lines = (key, view::lines(&dev.table, res, &dev.groups, self.sort, grouped, &folded));
+        }
+        let lines = self.lines.1.clone();
+        let opts = table::TableOpts { lines: &lines, sort: self.sort, lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history), selected: &self.sel.rows };
         if dev.table.is_empty() {
             ui.add_space(20.0);
             ui.label(RichText::new(self.t("Table vide. Utilise « + Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “+ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
@@ -2425,11 +2521,38 @@ impl App {
         if let Some(all) = tout.check_all {
             self.sel.set(if all { 0..dev.table.len() } else { 0..0 });
         }
+        let order = view::visible(&lines);
         if let Some((i, shift)) = tout.check {
-            self.sel.check(i, shift);
+            self.sel.check(i, shift, &order);
         }
         if let Some((i, shift, cmd)) = tout.click {
-            self.sel.click(i, shift, cmd);
+            self.sel.click(i, shift, cmd, &order);
+        }
+        if let Some((rows, on)) = tout.check_group {
+            for i in rows {
+                if on {
+                    self.sel.rows.insert(i);
+                } else {
+                    self.sel.rows.remove(&i);
+                }
+            }
+        }
+        if let Some(by) = tout.sort_by {
+            self.sort = view::next_sort(self.sort, by);
+        }
+        if let Some(g) = tout.fold {
+            if !self.folded.remove(&(id, g.clone())) {
+                self.folded.insert((id, g));
+            }
+        }
+        if let Some((i, bit, on)) = tout.set_bit {
+            if let Some(mut c) = dev.table.get(i).cloned() {
+                if let Some(n) = bit {
+                    (c.bits, c.bit) = (true, Some(n as u8));
+                    c.name = format!("{} · bit {n}", c.name);
+                }
+                self.write_dlg = Some(WriteDlg { dev: id, check: Some(c), text: (on as u8).to_string(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: true });
+            }
         }
         if let Some(i) = tout.remove {
             delete = Some([i].into());
@@ -2440,7 +2563,7 @@ impl App {
         }
         if let Some(i) = tout.write_row {
             if let Some(c) = dev.table.get(i) {
-                self.write_dlg = Some(WriteDlg { dev: id, check: Some(c.clone()), text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
+                self.write_dlg = Some(WriteDlg { dev: id, check: Some(c.clone()), text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
             }
         }
         if let Some(c) = tout.open_trend.and_then(|i| dev.table.get(i)) {
@@ -2469,6 +2592,7 @@ impl App {
                     }
                 }
                 self.sel.clear();
+                self.lines.0 = 0;
             }
         }
         if let Some(rows) = delete {

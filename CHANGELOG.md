@@ -32,6 +32,9 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - Several rows can be selected: check boxes, click / Shift / Cmd on a row, or by zone, address range, name, group, value 0 or read error.
 - Delete the selection at once (Delete key); confirmation above 10 rows, and the deletion can be undone (Cmd / Ctrl+Z).
 - Deleting a row no longer clears the values read on the other rows.
+- Sort by clicking a column title (display only; the saved order is unchanged).
+- "Group" shows one foldable band per group, rows without a group last.
+- With writing enabled, clicking a bit of a word, a single-bit value or a coil asks for confirmation and writes it.
 
 ### Fix
 - Writing to slave address 0 (broadcast, serial or RTU over TCP) no longer waits for an answer and reports a failure: the frame is sent, followed by the 200 ms turnaround pause. No read-back is offered.

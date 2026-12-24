@@ -211,6 +211,15 @@ const SECTIONS: &[Sec] = &[
                 "Supprimer : « Supprimer la sélection » ou la touche Suppr. Au-delà de 10 lignes, une confirmation est demandée. « Annuler la suppression » (Cmd / Ctrl+Z) les remet à leur place, tant que Regbee reste ouvert.",
                 "Deleting: “Delete selection” or the Delete key. Above 10 rows, a confirmation is asked. “Undo deletion” (Cmd / Ctrl+Z) puts them back, as long as Regbee stays open.",
             ),
+            B::Li(
+                "Trier : clique sur le titre d'une colonne (Nom, Zone, Adresse, Type, Groupe, Valeur lue). Seul l'affichage change : la table enregistrée garde son ordre. Trois clics y reviennent.",
+                "Sorting: click a column title (Name, Zone, Address, Type, Group, Value). Only the display changes: the saved table keeps its order. A third click goes back to it.",
+            ),
+            B::Li("« Grouper » range les lignes sous un bandeau par groupe, qu'un clic plie ou déplie.", "“Group” puts the rows under one band per group; a click folds or unfolds it."),
+            B::Li(
+                "Écriture activée : un clic sur un bit (ou sur la valeur d'une bobine) demande confirmation, puis l'écrit.",
+                "With writing enabled, a click on a bit (or on a coil's value) asks for confirmation, then writes it.",
+            ),
             B::Li("La colonne des boutons (☆, Écrire, ×) reste collée à droite, même quand le tableau défile.", "The buttons column (☆, Write, ×) stays glued to the right, even when the table scrolls."),
             B::H("Trois modes d'affichage", "Three display modes"),
             B::Li("Simplifié : nom, adresse, format, valeur, unité, état.", "Simple: name, address, format, value, unit, status."),

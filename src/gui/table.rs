@@ -2,6 +2,7 @@
 //! the right.
 
 use crate::aqua::{AquaUi, Gel};
+use crate::view::{Line, SortBy};
 use eframe::egui::{self, pos2, Color32, Rect, RichText, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use regbee::address::{format_address, parse_address, AddrMode};
@@ -151,6 +152,18 @@ enum Col {
 }
 
 impl Col {
+    fn sort_by(self) -> Option<SortBy> {
+        Some(match self {
+            Col::Name => SortBy::Name,
+            Col::Zone => SortBy::Zone,
+            Col::Addr => SortBy::Address,
+            Col::Kind => SortBy::Format,
+            Col::Group => SortBy::Group,
+            Col::Value => SortBy::Value,
+            _ => return None,
+        })
+    }
+
     fn width(self) -> f32 {
         match self {
             Col::Status => 70.0,
@@ -314,6 +327,9 @@ pub struct TableOpts<'a> {
     /// Values read during the live view, for the curves.
     pub history: Option<&'a History>,
     pub selected: &'a std::collections::BTreeSet<usize>,
+    /// Lines to draw, already sorted and folded.
+    pub lines: &'a [Line],
+    pub sort: Option<(SortBy, bool)>,
 }
 
 pub struct TableOut {
@@ -334,17 +350,27 @@ pub struct TableOut {
     pub click: Option<(usize, bool, bool)>,
     /// The check box of the header: select everything, or nothing.
     pub check_all: Option<bool>,
+    /// Column title clicked.
+    pub sort_by: Option<SortBy>,
+    /// Group band clicked: fold or unfold.
+    pub fold: Option<String>,
+    /// Check box of a group band: (its rows, ticked).
+    pub check_group: Option<(Vec<usize>, bool)>,
+    /// A bit (or a coil) clicked to be written: (row, bit of the word, new state).
+    pub set_bit: Option<(usize, Option<u32>, bool)>,
 }
 
 /// Draws the table. Edits are made directly in `dev`.
 pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut {
     let lang = o.lang;
-    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None, open_trend: None, check: None, click: None, check_all: None };
+    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None, open_trend: None, check: None, click: None, check_all: None, sort_by: None, fold: None, check_group: None, set_bit: None };
     let base = dev.conn.address_base.min(1);
     let dev_id = dev.id;
     let cols = column_list(&o.cols, o.mode);
     // the stored widths depend on the column list: another list starts afresh
-    let sig: u32 = cols.iter().fold(0, |a, c| a.wrapping_mul(31).wrapping_add(*c as u32 + 1));
+    // words shown bit by bit need room for cells that can be clicked
+    let strips = o.write_on && dev.table.iter().any(|c| c.bits && c.single_bit().is_none() && !c.is_bit_zone());
+    let sig: u32 = cols.iter().fold(strips as u32, |a, c| a.wrapping_mul(31).wrapping_add(*c as u32 + 1));
 
     let mut full = ui.available_rect_before_wrap();
     // the content above may be wider than the window: stay in the visible area
@@ -393,7 +419,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             } else if k + 1 == cols.len() {
                 Column::remainder().at_least(c.width()).clip(true)
             } else {
-                Column::initial(c.width()).at_least(36.0).resizable(true).clip(true)
+                Column::initial(if *c == Col::Value && strips { 225.0 } else { c.width() }).at_least(36.0).resizable(true).clip(true)
             });
         }
         let res = tb
@@ -407,15 +433,58 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 out.check_all = Some(all);
                             }
                         }
-                        ui.label(RichText::new(c.title(lang)).family(crate::style::semibold()).size(12.0).color(grey()));
+                        let title = RichText::new(c.title(lang)).family(crate::style::semibold()).size(12.0).color(grey());
+                        match c.sort_by() {
+                            Some(by) => {
+                                let arrow = match o.sort {
+                                    Some((s, up)) if s == by => if up { " ▲" } else { " ▼" },
+                                    _ => "",
+                                };
+                                let title = RichText::new(format!("{}{arrow}", c.title(lang))).family(crate::style::semibold()).size(12.0).color(grey());
+                                let tip = lang.pick("Trier (affichage seul) : croissant, décroissant, puis ordre de la table", "Sort (display only): ascending, descending, then the table's order");
+                                if ui.add(egui::Label::new(title).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                                    out.sort_by = Some(by);
+                                }
+                            }
+                            None => {
+                                ui.label(title);
+                            }
+                        }
                     });
                 }
             })
             .body(|body| {
-                body.rows(ROW_H, n, |mut row| {
+                body.rows(ROW_H, o.lines.len(), |mut row| {
                     // rows are clickable (selection): no full-strength hover colour under the text
                     row.set_hovered(false);
-                    let i = row.index();
+                    let i = match &o.lines[row.index()] {
+                        Line::Row(i) => *i,
+                        Line::Header { group, rows, open } => {
+                            let color = groups.iter().find(|g| &g.name == group).map(|g| Color32::from_rgb(g.color[0], g.color[1], g.color[2]));
+                            let shown = if group.is_empty() { lang.pick("Sans groupe", "No group").to_string() } else { group.clone() };
+                            for col in &cols {
+                                row.col(|ui| {
+                                    paint_row_tint(ui, false, false, color.or(Some(grey())), *col == Col::Status);
+                                    if *col == Col::Status {
+                                        ui.add_space(4.0);
+                                        let mut all = rows.iter().all(|r| o.selected.contains(r));
+                                        if ui.gel_check(&mut all, "").on_hover_text(lang.pick("Sélectionner le groupe", "Select the group")).changed() {
+                                            out.check_group = Some((rows.clone(), all));
+                                        }
+                                    } else if *col == Col::Name {
+                                        let text = format!("{} {shown} ({})", if *open { "▾" } else { "▸" }, rows.len());
+                                        if ui.add(egui::Label::new(RichText::new(text).family(crate::style::semibold())).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            out.fold = Some(group.clone());
+                                        }
+                                    }
+                                });
+                            }
+                            if row.response().clicked() {
+                                out.fold = Some(group.clone());
+                            }
+                            return;
+                        }
+                    };
                     let tint = group_color_fn(&groups, &dev.table[i]);
                     let r = o.results.get(i);
                     let c = &mut dev.table[i];
@@ -439,9 +508,13 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                         out.check = Some((i, ui.input(|x| x.modifiers.shift)));
                                     }
                                     let hid = ui.make_persistent_id(("drag", dev_id, i));
-                                    ui.dnd_drag_source(hid, i, |ui| {
-                                        ui.label(RichText::new("⠿").color(grey())).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
-                                    });
+                                    if o.sort.is_none() {
+                                        ui.dnd_drag_source(hid, i, |ui| {
+                                            ui.label(RichText::new("⠿").color(grey())).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("⠿").color(grey().gamma_multiply(0.35))).on_hover_text(lang.pick("Retire le tri pour déplacer les lignes", "Remove the sort to move rows"));
+                                    }
                                     match r {
                                         Some(r) if r.ok => {
                                             crate::style::status_icon(ui, "✔", green());
@@ -533,17 +606,31 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Value => {
                                     // row shown as bits (digital I/O in a register): strip of boxes
+                                    let armed = o.write_on && regbee::write::writable(c).is_ok();
                                     let strip = r.filter(|r| r.ok && c.bits && c.single_bit().is_none()).and_then(|r| regbee::conv::logical_from_regs(&r.raw, c.format, c.order).map(|l| (l, regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16)))).filter(|(_, b)| *b <= 32);
                                     if let Some((l, b)) = strip {
-                                        if crate::bits::strip(ui, l, b).clicked() {
+                                        let (resp, bit) = crate::bits::strip(ui, l, b, armed);
+                                        if let Some(n) = bit {
+                                            out.set_bit = Some((i, Some(n), l >> n & 1 == 0));
+                                        } else if resp.clicked() && !armed {
                                             out.open_raw = Some(i);
                                         }
                                     } else if let (Some(n), Some(r)) = (c.single_bit(), r.filter(|r| r.ok)) {
                                         let on = r.value.as_deref() == Some("1");
                                         let (color, mark) = if on { (green(), "● 1") } else { (grey(), "○ 0") };
-                                        let tip = format!("Bit {n} · {}", lang.pick("cliquer pour voir tout le registre", "click to see the whole register"));
+                                        let tip = format!("Bit {n} · {}", if armed { lang.pick("cliquer pour le basculer", "click to toggle it") } else { lang.pick("cliquer pour voir tout le registre", "click to see the whole register") });
                                         if ui.add(egui::Label::new(RichText::new(mark).strong().size(15.0).color(color)).sense(egui::Sense::click())).on_hover_text(tip).clicked() {
-                                            out.open_raw = Some(i);
+                                            if armed {
+                                                out.set_bit = Some((i, None, !on));
+                                            } else {
+                                                out.open_raw = Some(i);
+                                            }
+                                        }
+                                    } else if let Some(r) = r.filter(|r| r.ok && armed && c.zone == "coil") {
+                                        let on = r.value.as_deref() == Some("1") || r.raw.first() == Some(&1);
+                                        let (color, mark) = if on { (green(), "● 1") } else { (grey(), "○ 0") };
+                                        if ui.add(egui::Label::new(RichText::new(mark).strong().size(15.0).color(color)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(lang.pick("Cliquer pour basculer cette bobine", "Click to toggle this coil")).clicked() {
+                                            out.set_bit = Some((i, None, !on));
                                         }
                                     } else {
                                         match r {
@@ -591,7 +678,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                         let m = rr.ctx.input(|x| x.modifiers);
                         out.click = Some((i, m.shift, m.command));
                     }
-                    if let Some(from) = rr.dnd_release_payload::<usize>() {
+                    if let Some(from) = rr.dnd_release_payload::<usize>().filter(|_| o.sort.is_none()) {
                         out.moved = Some((*from, i));
                     } else if rr.dnd_hover_payload::<usize>().is_some() {
                         let y = rr.rect.top();
@@ -618,8 +705,15 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                 });
             })
             .body(|body| {
-                body.rows(ROW_H, n, |mut row| {
-                    let i = row.index();
+                body.rows(ROW_H, o.lines.len(), |mut row| {
+                    let i = match &o.lines[row.index()] {
+                        Line::Row(i) => *i,
+                        Line::Header { group, .. } => {
+                            let color = groups.iter().find(|g| &g.name == group).map(|g| Color32::from_rgb(g.color[0], g.color[1], g.color[2]));
+                            row.col(|ui| paint_row_tint(ui, false, false, color.or(Some(grey())), false));
+                            return;
+                        }
+                    };
                     // same tint as the rest of the row (group, changed value)
                     let tint = group_color_fn(&groups, &dev.table[i]);
                     let changed = o.changed.contains_key(&i);
