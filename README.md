@@ -92,13 +92,17 @@ Then, in the Regbee window: **+ Add**, Modbus TCP, `127.0.0.1`, port `5020`. (Wh
 | Feature | Where |
 |---|---|
 | Device cards with status lights (online / offline / found) | left side; **+ Add** (3-step wizard), **Scan** (network or serial) |
-| Exchange table: manual rows, CSV import, device read-out, templates | **+ Add rows** |
+| Exchange table: manual rows, CSV import, device read-out, device profiles | **+ Add rows** |
 | Single read or live view | **Read once** (`⌘R`) · **Live view** (`⌘L`) |
+| Trends: a curve per row, enlarged view and CSV export (last 300 points) | **Trend** column (Expert / Custom), click to enlarge |
+| Device profiles: a library shared by all projects, import / export | **Tools** › Device profiles |
 | Validated settings + link status (quality over the last 20 requests) | “Link settings and status” card, **Edit** button |
-| Every reading of the raw registers (16/32/64-bit, all byte orders, ASCII) | click a row's **Raw** value |
+| Every reading of the raw registers (16/32/64-bit, all byte orders, ASCII), reading up to 4 registers from the row | click a row's **Raw** value |
+| Bits instead of a number: all of them, or one bit per row | **Bit** column |
+| Scan of a device's table, with float suggestions | **+ Add rows** › Scan the device table |
 | Formats: 8–64-bit integers, float32/64, ASCII, hex; 4 byte orders (`ABCD` `CDAB` `BADC` `DCBA`); scale / offset | Type, Size, Order, Scale columns |
 | Coloured groups, drag-and-drop rows, Simple / Expert / Custom modes | **Groups** menu, ⠿ handle, mode bar |
-| Before / after comparison | ☆ then **Compare** |
+| Before / after comparison | select rows, then **Compare before / after** |
 | Protected writing (unlock word “Regbee”) | **Write** |
 | Frame log | `⌘J` |
 | CSV / JSON / text report, timestamped (UTC) | `⌘E` |
@@ -153,6 +157,8 @@ regbee decode "42 F6 E9 79" --format f32 --order abcd --expect 123.456 --toleran
 regbee verify plan.json --tcp 192.168.1.20 --unit 1
 ```
 
+`verify` also accepts a device profile exported from the window, in place of the plan.
+
 `--address-base 1`: “manual-style” numbering (the first register is no. 1). If values look shifted by one, try the other choice. The command-line messages follow the system language (English or French).
 
 ## Safety
@@ -163,8 +169,7 @@ regbee verify plan.json --tcp 192.168.1.20 --unit 1
 
 ## Roadmap
 
-- Device profile / template library (energy meters, drives, HVAC controllers).
-- Live curves (sparklines) on watched registers.
+- Ready-made device profiles (energy meters, drives, HVAC controllers), checked on real hardware.
 - Signed / notarised macOS and Windows binaries.
 
 ## Contributing

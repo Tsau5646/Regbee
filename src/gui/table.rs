@@ -1,11 +1,12 @@
-//! Exchange table of a device: resizable columns, rows tinted by group, fixed actions column on
-//! the right.
+//! Exchange table of a device: resizable columns, rows tinted by group.
 
-use crate::aqua::{AquaUi, Gel};
+use crate::aqua::AquaUi;
+use crate::view::{Line, SortBy};
 use eframe::egui::{self, pos2, Color32, Rect, RichText, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use regbee::address::{format_address, parse_address, AddrMode};
 use regbee::decode::{ByteOrder, DataFormat};
+use regbee::history::{plottable, History, Key};
 use regbee::prefs::{Cols, Lang, UiMode};
 use regbee::project::{Device, Group};
 use regbee::verify::{Check, CheckResult};
@@ -24,7 +25,6 @@ fn grey() -> Color32 {
 }
 pub const ROW_H: f32 = 28.0;
 const HEAD_H: f32 = 26.0;
-const ACT_W: f32 = 100.0;
 
 /// Colours offered for new groups.
 pub const GROUP_COLORS: [[u8; 3]; 8] = [
@@ -136,7 +136,7 @@ enum Col {
     Name,
     Zone,
     Addr,
-    Signal,
+    Bit,
     Kind,
     Size,
     Order,
@@ -146,16 +146,29 @@ enum Col {
     Value,
     Unit,
     Raw,
+    Trend,
 }
 
 impl Col {
+    fn sort_by(self) -> Option<SortBy> {
+        Some(match self {
+            Col::Name => SortBy::Name,
+            Col::Zone => SortBy::Zone,
+            Col::Addr => SortBy::Address,
+            Col::Kind => SortBy::Format,
+            Col::Group => SortBy::Group,
+            Col::Value => SortBy::Value,
+            _ => return None,
+        })
+    }
+
     fn width(self) -> f32 {
         match self {
-            Col::Status => 46.0,
+            Col::Status => 70.0,
             Col::Name => 160.0,
             Col::Zone => 140.0,
             Col::Addr => 96.0,
-            Col::Signal => 118.0,
+            Col::Bit => 96.0,
             Col::Kind => 108.0,
             Col::Size => 120.0,
             Col::Order => 86.0,
@@ -164,6 +177,7 @@ impl Col {
             Col::Value => 150.0,
             Col::Unit => 64.0,
             Col::Raw => 120.0,
+            Col::Trend => 110.0,
         }
     }
 
@@ -173,7 +187,7 @@ impl Col {
             Col::Name => lang.pick("Nom", "Name"),
             Col::Zone => "Zone",
             Col::Addr => lang.pick("Adresse", "Address"),
-            Col::Signal => "Signal",
+            Col::Bit => "Bit",
             Col::Kind => "Type",
             Col::Size => lang.pick("Taille", "Size"),
             Col::Order => lang.pick("Ordre", "Order"),
@@ -183,6 +197,7 @@ impl Col {
             Col::Value => lang.pick("Valeur lue", "Value"),
             Col::Unit => lang.pick("Unité", "Unit"),
             Col::Raw => lang.pick("Brut", "Raw"),
+            Col::Trend => lang.pick("Tendance", "Trend"),
         }
     }
 }
@@ -201,7 +216,7 @@ pub fn col_name(key: &str, lang: Lang) -> &'static str {
 pub fn resolve_cols(mode: UiMode, custom: &Cols, hide_empty: bool, dev: &Device, results: &[CheckResult]) -> (Cols, Vec<&'static str>) {
     let mut c = match mode {
         UiMode::Expert => Cols::ALL,
-        UiMode::Simple => Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false },
+        UiMode::Simple => Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false, trend: false },
         UiMode::Custom => *custom,
     };
     let mut hidden = vec![];
@@ -231,8 +246,8 @@ fn column_list(c: &Cols, mode: UiMode) -> Vec<Col> {
     if c.addr {
         v.push(Col::Addr);
     }
-    // digital / analog: always shown, it is the most telling choice for the user
-    v.push(Col::Signal);
+    // bits or number: always shown, it is the most telling choice for the user
+    v.push(Col::Bit);
     if c.fmt {
         v.extend([Col::Kind, Col::Size, Col::Order]);
     }
@@ -246,31 +261,46 @@ fn column_list(c: &Cols, mode: UiMode) -> Vec<Col> {
     if c.unit {
         v.push(Col::Unit);
     }
+    if c.trend {
+        v.push(Col::Trend);
+    }
     if c.raw {
         v.push(Col::Raw);
     }
     v
 }
 
-/// Digital / analog choice. Digital = the value is a word of on/off inputs / outputs: it is shown
-/// as bits in the Value column (16-bit integer format if needed).
-fn signal_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, lang: Lang) {
-    let analog = lang.pick("Analogique", "Analog");
-    let tor = lang.pick("TOR (bits)", "Digital (bits)");
+/// "Bit" column. Ticked: the Value column shows bits instead of a number, either all of them (a
+/// word of on/off inputs / outputs) or a single one (one row per function).
+fn bit_cell(ui: &mut egui::Ui, c: &mut Check, dev_id: u64, i: usize, lang: Lang) {
     if c.is_bit_zone() {
         // coils / discrete inputs: one bit per address, already on/off
-        ui.add_enabled(false, egui::Label::new(tor)).on_disabled_hover_text(lang.pick("Zone bobines / entrées TOR : chaque adresse est déjà un bit.", "Coil / discrete input zone: each address is already a bit."));
+        let mut on = true;
+        ui.add_enabled_ui(false, |ui| crate::aqua::check(ui, &mut on, "")).response.on_hover_text(lang.pick("Zone bobines / entrées TOR : chaque adresse est déjà un bit.", "Coil / discrete input zone: each address is already a bit."));
         return;
     }
-    egui::ComboBox::from_id_salt(("signal", dev_id, i)).selected_text(if c.bits { tor } else { analog }).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
-        if ui.choice_label(!c.bits, analog).on_hover_text(lang.pick("Mesure, consigne… : affichée en nombre", "Measurement, setpoint…: shown as a number")).clicked() {
-            c.bits = false;
-        }
-        if ui.choice_label(c.bits, tor).on_hover_text(lang.pick("Mot d'entrées / sorties TOR : chaque bit affiché en case (vert = 1)", "Word of digital inputs / outputs: each bit shown as a box (green = 1)")).clicked() {
-            c.bits = true;
+    let tip = lang.pick("Afficher des bits au lieu d'un nombre (entrées / sorties TOR)", "Show bits instead of a number (digital inputs / outputs)");
+    if crate::aqua::check(ui, &mut c.bits, "").on_hover_text(tip).changed() {
+        if !c.bits {
+            c.bit = None;
+        } else if !matches!(regbee::conv::int_layout(c.format), Some((b, _)) if b <= 32) {
             // the bit view needs an 8- to 32-bit integer
-            if !matches!(regbee::conv::int_layout(c.format), Some((b, _)) if b <= 32) {
-                c.format = DataFormat::U16;
+            c.format = DataFormat::U16;
+        }
+    }
+    if !c.bits {
+        return;
+    }
+    let width = regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16) as u8;
+    let all = lang.pick("tous", "all");
+    let shown = c.single_bit().map(|n| format!("Bit {n}")).unwrap_or_else(|| all.to_string());
+    egui::ComboBox::from_id_salt(("bit", dev_id, i)).selected_text(shown).width((ui.available_width() - 6.0).max(40.0)).show_ui(ui, |ui| {
+        if ui.choice_label(c.single_bit().is_none(), all).on_hover_text(lang.pick("Tous les bits, en cases (vert = 1)", "All the bits, as boxes (green = 1)")).clicked() {
+            c.bit = None;
+        }
+        for n in 0..width {
+            if ui.choice_label(c.single_bit() == Some(n), format!("Bit {n}")).clicked() {
+                c.bit = Some(n);
             }
         }
     });
@@ -286,47 +316,61 @@ pub struct TableOpts<'a> {
     pub results: &'a [CheckResult],
     pub cols: Cols,
     pub mode: UiMode,
-    /// Row pinned for the comparison (one entry per row).
-    pub pinned: &'a [bool],
     /// Rows whose value changed since the frozen point: row → previous value.
     pub changed: &'a std::collections::HashMap<usize, String>,
     /// Is writing enabled for this device? (colours the write button)
     pub write_on: bool,
+    /// Values read during the live view, for the curves.
+    pub history: Option<&'a History>,
+    pub selected: &'a std::collections::BTreeSet<usize>,
+    /// Lines to draw, already sorted and folded.
+    pub lines: &'a [Line],
+    pub sort: Option<(SortBy, bool)>,
 }
 
 pub struct TableOut {
-    pub remove: Option<usize>,
-    /// Row whose star was clicked.
-    pub toggle_pin: Option<usize>,
     /// Row whose write button was clicked.
     pub write_row: Option<usize>,
     /// (moved row, target row) after a drag and drop
     pub moved: Option<(usize, usize)>,
     /// Row whose raw value was clicked (opens the readings table).
     pub open_raw: Option<usize>,
+    /// Row whose curve was clicked.
+    pub open_trend: Option<usize>,
+    /// Row whose check box was clicked (with Shift held).
+    pub check: Option<(usize, bool)>,
+    /// Row clicked outside its fields: (row, Shift, Cmd / Ctrl).
+    pub click: Option<(usize, bool, bool)>,
+    /// The check box of the header: select everything, or nothing.
+    pub check_all: Option<bool>,
+    /// Column title clicked.
+    pub sort_by: Option<SortBy>,
+    /// Group band clicked: fold or unfold.
+    pub fold: Option<String>,
+    /// Check box of a group band: (its rows, ticked).
+    pub check_group: Option<(Vec<usize>, bool)>,
+    /// A bit (or a coil) clicked to be written: (row, bit of the word, new state).
+    pub set_bit: Option<(usize, Option<u32>, bool)>,
 }
 
 /// Draws the table. Edits are made directly in `dev`.
 pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut {
     let lang = o.lang;
-    let mut out = TableOut { remove: None, toggle_pin: None, write_row: None, moved: None, open_raw: None };
+    let mut out = TableOut { write_row: None, moved: None, open_raw: None, open_trend: None, check: None, click: None, check_all: None, sort_by: None, fold: None, check_group: None, set_bit: None };
     let base = dev.conn.address_base.min(1);
     let dev_id = dev.id;
     let cols = column_list(&o.cols, o.mode);
     // the stored widths depend on the column list: another list starts afresh
-    let sig: u32 = cols.iter().fold(0, |a, c| a.wrapping_mul(31).wrapping_add(*c as u32 + 1));
+    // words shown bit by bit need room for cells that can be clicked
+    let strips = o.write_on && dev.table.iter().any(|c| c.bits && c.single_bit().is_none() && !c.is_bit_zone());
+    let sig: u32 = cols.iter().fold(strips as u32, |a, c| a.wrapping_mul(31).wrapping_add(*c as u32 + 1));
 
     let mut full = ui.available_rect_before_wrap();
     // the content above may be wider than the window: stay in the visible area
     full = full.intersect(ui.clip_rect());
-    let act_w = ACT_W + 28.0 + if o.mode == UiMode::Simple { 0.0 } else { 26.0 };
-    let split = (full.max.x - act_w).max(full.min.x + 100.0);
     // content inside the one-pixel frame: the horizontal scroll bar stays inside
     let inner = full.shrink(1.0);
-    let left = Rect::from_min_max(inner.min, pos2(split, inner.max.y));
-    let right = Rect::from_min_max(pos2(split, inner.min.y), inner.max);
-    let mut lui = ui.new_child(UiBuilder::new().max_rect(left));
-    let mut rui = ui.new_child(UiBuilder::new().max_rect(right));
+    let mut lui = ui.new_child(UiBuilder::new().max_rect(inner));
     ui.advance_cursor_after_rect(full);
 
     // list look: list background, gradient header, striped rows
@@ -340,12 +384,8 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
     // the frame is painted over the content, at the end
     let frame = full;
 
-    // line before the actions column (its background is the list's)
-    ui.painter().vline(right.min.x, right.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
-
     let n = dev.table.len();
     let groups: Vec<Group> = dev.groups.clone();
-    let mut offset_y = 0.0;
 
     egui::ScrollArea::horizontal().auto_shrink([false, false]).show(&mut lui, |ui| {
         let painter = ui.painter().clone();
@@ -354,7 +394,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             .id_salt(("regbee-table", dev_id, o.width_gen, sig))
             .striped(true)
             .resizable(true)
-            .sense(egui::Sense::hover())
+            .sense(egui::Sense::click())
             .auto_shrink([false, false])
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
         for (k, c) in cols.iter().enumerate() {
@@ -363,20 +403,72 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
             } else if k + 1 == cols.len() {
                 Column::remainder().at_least(c.width()).clip(true)
             } else {
-                Column::initial(c.width()).at_least(36.0).resizable(true).clip(true)
+                Column::initial(if *c == Col::Value && strips { 225.0 } else { c.width() }).at_least(36.0).resizable(true).clip(true)
             });
         }
-        let res = tb
+        tb
             .header(HEAD_H, |mut h| {
                 for c in &cols {
                     h.col(|ui| {
-                        ui.label(RichText::new(c.title(lang)).family(crate::style::semibold()).size(12.0).color(grey()));
+                        if *c == Col::Status {
+                            ui.add_space(4.0);
+                            let mut all = n > 0 && o.selected.len() == n;
+                            if ui.gel_check(&mut all, "").on_hover_text(lang.pick("Tout sélectionner / désélectionner", "Select / unselect all")).changed() {
+                                out.check_all = Some(all);
+                            }
+                        }
+                        let title = RichText::new(c.title(lang)).family(crate::style::semibold()).size(12.0).color(grey());
+                        match c.sort_by() {
+                            Some(by) => {
+                                let arrow = match o.sort {
+                                    Some((s, up)) if s == by => if up { " ▲" } else { " ▼" },
+                                    _ => "",
+                                };
+                                let title = RichText::new(format!("{}{arrow}", c.title(lang))).family(crate::style::semibold()).size(12.0).color(grey());
+                                let tip = lang.pick("Trier (affichage seul) : croissant, décroissant, puis ordre de la table", "Sort (display only): ascending, descending, then the table's order");
+                                if ui.add(egui::Label::new(title).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                                    out.sort_by = Some(by);
+                                }
+                            }
+                            None => {
+                                ui.label(title);
+                            }
+                        }
                     });
                 }
             })
             .body(|body| {
-                body.rows(ROW_H, n, |mut row| {
-                    let i = row.index();
+                body.rows(ROW_H, o.lines.len(), |mut row| {
+                    // rows are clickable (selection): no full-strength hover colour under the text
+                    row.set_hovered(false);
+                    let i = match &o.lines[row.index()] {
+                        Line::Row(i) => *i,
+                        Line::Header { group, rows, open } => {
+                            let color = groups.iter().find(|g| &g.name == group).map(|g| Color32::from_rgb(g.color[0], g.color[1], g.color[2]));
+                            let shown = if group.is_empty() { lang.pick("Sans groupe", "No group").to_string() } else { group.clone() };
+                            for col in &cols {
+                                row.col(|ui| {
+                                    paint_row_tint(ui, false, false, color.or(Some(grey())), *col == Col::Status);
+                                    if *col == Col::Status {
+                                        ui.add_space(4.0);
+                                        let mut all = rows.iter().all(|r| o.selected.contains(r));
+                                        if ui.gel_check(&mut all, "").on_hover_text(lang.pick("Sélectionner le groupe", "Select the group")).changed() {
+                                            out.check_group = Some((rows.clone(), all));
+                                        }
+                                    } else if *col == Col::Name {
+                                        let text = format!("{} {shown} ({})", if *open { "▾" } else { "▸" }, rows.len());
+                                        if ui.add(egui::Label::new(RichText::new(text).family(crate::style::semibold())).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            out.fold = Some(group.clone());
+                                        }
+                                    }
+                                });
+                            }
+                            if row.response().clicked() {
+                                out.fold = Some(group.clone());
+                            }
+                            return;
+                        }
+                    };
                     let tint = group_color_fn(&groups, &dev.table[i]);
                     let r = o.results.get(i);
                     let c = &mut dev.table[i];
@@ -386,18 +478,27 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     let num_val = numeric && !matches!(kind, Kind::Text | Kind::Hex);
                     // the background is painted in each cell (columns are separated by a small gap)
                     let changed = o.changed.get(&i);
-                    let paint = |ui: &mut egui::Ui, first: bool| paint_row_tint(ui, changed.is_some(), tint, first);
+                    let selected = o.selected.contains(&i);
+                    let paint = |ui: &mut egui::Ui, first: bool| paint_row_tint(ui, changed.is_some(), selected, tint, first);
                     for col in &cols {
                         row.col(|ui| {
                             paint(ui, *col == Col::Status);
                             match col {
                                 Col::Status => {
-                                    // drag handle + read status
-                                    ui.add_space(6.0);
+                                    // selection box, drag handle and read status
+                                    ui.add_space(4.0);
+                                    let mut on = selected;
+                                    if ui.gel_check(&mut on, "").changed() {
+                                        out.check = Some((i, ui.input(|x| x.modifiers.shift)));
+                                    }
                                     let hid = ui.make_persistent_id(("drag", dev_id, i));
-                                    ui.dnd_drag_source(hid, i, |ui| {
-                                        ui.label(RichText::new("⠿").color(grey())).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
-                                    });
+                                    if o.sort.is_none() {
+                                        ui.dnd_drag_source(hid, i, |ui| {
+                                            ui.label(RichText::new("⠿").color(grey())).on_hover_text(lang.pick("Glisser pour déplacer la ligne", "Drag to move the row"));
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("⠿").color(grey().gamma_multiply(0.35))).on_hover_text(lang.pick("Retire le tri pour déplacer les lignes", "Remove the sort to move rows"));
+                                    }
                                     match r {
                                         Some(r) if r.ok => {
                                             crate::style::status_icon(ui, "✔", green());
@@ -421,7 +522,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                     });
                                 }
                                 Col::Addr => address_cell(ui, c, dev_id, i, o.addr_mode, base, lang),
-                                Col::Signal => signal_cell(ui, c, dev_id, i, lang),
+                                Col::Bit => bit_cell(ui, c, dev_id, i, lang),
                                 Col::Kind => {
                                     ui.add_enabled_ui(numeric, |ui| {
                                         egui::ComboBox::from_id_salt(("kind", dev_id, i)).selected_text(kind_label(kind, lang)).width(ui.available_width() - 6.0).show_ui(ui, |ui| {
@@ -489,17 +590,54 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Value => {
                                     // row shown as bits (digital I/O in a register): strip of boxes
-                                    let strip = r.filter(|r| r.ok && c.bits).and_then(|r| regbee::conv::logical_from_regs(&r.raw, c.format, c.order).map(|l| (l, regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16)))).filter(|(_, b)| *b <= 32);
+                                    let armed = o.write_on && regbee::write::writable(c).is_ok();
+                                    let strip = r.filter(|r| r.ok && c.bits && c.single_bit().is_none()).and_then(|r| regbee::conv::logical_from_regs(&r.raw, c.format, c.order).map(|l| (l, regbee::conv::int_layout(c.format).map(|x| x.0).unwrap_or(16)))).filter(|(_, b)| *b <= 32);
                                     if let Some((l, b)) = strip {
-                                        if crate::bits::strip(ui, l, b).clicked() {
+                                        let (resp, bit) = crate::bits::strip(ui, l, b, armed);
+                                        // the whole word, not just one bit
+                                        if armed && pencil(ui).on_hover_text(lang.pick("Écrire la valeur entière", "Write the whole value")).clicked() {
+                                            out.write_row = Some(i);
+                                        }
+                                        if let Some(n) = bit {
+                                            out.set_bit = Some((i, Some(n), l >> n & 1 == 0));
+                                        } else if resp.clicked() && !armed {
                                             out.open_raw = Some(i);
                                         }
+                                    } else if let (Some(n), Some(r)) = (c.single_bit(), r.filter(|r| r.ok)) {
+                                        let on = r.value.as_deref() == Some("1");
+                                        let (color, mark) = if on { (green(), "● 1") } else { (grey(), "○ 0") };
+                                        let tip = format!("Bit {n} · {}", if armed { lang.pick("cliquer pour le basculer", "click to toggle it") } else { lang.pick("cliquer pour voir tout le registre", "click to see the whole register") });
+                                        let text = RichText::new(mark).strong().size(15.0).color(color);
+                                        let resp = if armed { editable(ui, text) } else { ui.add(egui::Label::new(text).sense(egui::Sense::click())) };
+                                        if resp.on_hover_text(tip).clicked() {
+                                            if armed {
+                                                out.set_bit = Some((i, None, !on));
+                                            } else {
+                                                out.open_raw = Some(i);
+                                            }
+                                        }
+                                    } else if let Some(r) = r.filter(|r| r.ok && armed && c.zone == "coil") {
+                                        let on = r.value.as_deref() == Some("1") || r.raw.first() == Some(&1);
+                                        let (color, mark) = if on { (green(), "● 1") } else { (grey(), "○ 0") };
+                                        if editable(ui, RichText::new(mark).strong().size(15.0).color(color)).on_hover_text(lang.pick("Cliquer pour basculer cette bobine", "Click to toggle this coil")).clicked() {
+                                            out.set_bit = Some((i, None, !on));
+                                        }
                                     } else {
-                                        match r {
-                                            Some(r) if r.ok => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| lang.pick("lisible", "readable").into())).strong().size(15.0).color(green())),
-                                            Some(r) => ui.label(RichText::new(r.value.clone().unwrap_or_else(|| "—".into())).strong().size(15.0).color(red())),
-                                            None => ui.label(RichText::new("—").color(grey())),
+                                        let (text, color) = match r {
+                                            Some(r) if r.ok => (r.value.clone().unwrap_or_else(|| lang.pick("lisible", "readable").into()), green()),
+                                            Some(r) => (r.value.clone().unwrap_or_else(|| "—".into()), red()),
+                                            None => ("—".to_string(), grey()),
                                         };
+                                        let text = RichText::new(text).color(color);
+                                        let text = if r.is_some() { text.strong().size(15.0) } else { text };
+                                        // writing enabled: the value itself is the button, read or not
+                                        if armed {
+                                            if editable(ui, text).on_hover_text(lang.pick("Cliquer pour écrire une valeur", "Click to write a value")).clicked() {
+                                                out.write_row = Some(i);
+                                            }
+                                        } else {
+                                            ui.label(text);
+                                        }
                                     }
                                     if let Some(b) = changed {
                                         ui.label(RichText::new(format!("{} {b}", lang.pick("avant :", "before:"))).small().color(orange()));
@@ -507,6 +645,17 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                                 }
                                 Col::Unit => {
                                     ui.add(egui::TextEdit::singleline(&mut c.unit).desired_width(f32::INFINITY));
+                                }
+                                Col::Trend => {
+                                    if !plottable(c) {
+                                        ui.label(RichText::new("—").color(grey())).on_hover_text(lang.pick("Pas de courbe pour un texte, un hexa ou un mot affiché avec tous ses bits", "No curve for text, hex or a word shown as all its bits"));
+                                    } else if let Some(q) = o.history.and_then(|h| h.get(&Key::of(c))) {
+                                        if crate::trend::sparkline(ui, q, lang).clicked() {
+                                            out.open_trend = Some(i);
+                                        }
+                                    } else {
+                                        ui.label(RichText::new("·").color(grey()));
+                                    }
                                 }
                                 Col::Raw => {
                                     let raw = r.map(|r| r.raw.iter().map(|w| format!("{w:04X}")).collect::<Vec<_>>().join(" ")).unwrap_or_default();
@@ -525,7 +674,11 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     }
                     // drag and drop: insertion mark on the target row, move on release
                     let rr = row.response();
-                    if let Some(from) = rr.dnd_release_payload::<usize>() {
+                    if rr.clicked() {
+                        let m = rr.ctx.input(|x| x.modifiers);
+                        out.click = Some((i, m.shift, m.command));
+                    }
+                    if let Some(from) = rr.dnd_release_payload::<usize>().filter(|_| o.sort.is_none()) {
                         out.moved = Some((*from, i));
                     } else if rr.dnd_hover_payload::<usize>().is_some() {
                         let y = rr.rect.top();
@@ -533,73 +686,45 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     }
                 });
             });
-        offset_y = res.state.clamped_offset().y;
     });
 
-    // Actions column: same row height, vertical offset copied from the table on the left.
-    rui.scope(|ui| {
-        TableBuilder::new(ui)
-            .id_salt(("regbee-actions", dev_id))
-            .striped(true)
-            .auto_shrink([false, false])
-            .vertical_scroll_offset(offset_y)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .cell_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight))
-            .column(Column::exact(act_w - 2.0))
-            .header(HEAD_H, |mut h| {
-                h.col(|ui| {
-                    ui.label(RichText::new("⋯").color(grey())).on_hover_text(lang.pick("Actions (colonne fixe)", "Actions (fixed column)"));
-                });
-            })
-            .body(|body| {
-                body.rows(ROW_H, n, |mut row| {
-                    let i = row.index();
-                    // same tint as the rest of the row (group, changed value)
-                    let tint = group_color_fn(&groups, &dev.table[i]);
-                    let changed = o.changed.contains_key(&i);
-                    row.col(|ui| {
-                        paint_row_tint(ui, changed, tint, false);
-                        ui.horizontal(|ui| {
-                            if o.mode != UiMode::Simple {
-                                let on = o.pinned.get(i).copied().unwrap_or(false);
-                                let tip = if on { lang.pick("Retirer de la comparaison", "Remove from the comparison") } else { lang.pick("Ajouter à la comparaison (avec d'autres lignes, même d'autres appareils)", "Add to the comparison (with other rows, even from other devices)") };
-                                let star = if on { RichText::new("★").color(orange()) } else { RichText::new("☆").color(grey()) };
-                                if ui.gel_small(star).on_hover_text(tip).clicked() {
-                                    out.toggle_pin = Some(i);
-                                }
-                            }
-                            let can_write = regbee::write::writable(&dev.table[i]).is_ok();
-                            // neutral until writing is enabled, red gel afterwards
-                            let armed = can_write && o.write_on;
-                            let wtip = if !can_write {
-                                lang.pick("Lecture seule : cette zone ne peut pas être écrite", "Read-only: this zone cannot be written")
-                            } else if o.write_on {
-                                lang.pick("Écrire une valeur", "Write a value")
-                            } else {
-                                lang.pick("Écrire une valeur (l'écriture sera à activer une fois pour cet appareil)", "Write a value (writing must be enabled once for this device)")
-                            };
-                            let wtext = RichText::new(lang.pick("Écrire", "Write")).size(12.0);
-                            let wbtn = if armed { Gel::new(wtext).small().stop() } else { Gel::new(wtext.color(if can_write { pal.ink } else { grey() })).small() };
-                            if ui.add_enabled(can_write, wbtn).on_hover_text(wtip).on_disabled_hover_text(wtip).clicked() {
-                                out.write_row = Some(i);
-                            }
-                            if ui.gel_small(RichText::new("×").color(red())).on_hover_text(lang.pick("Supprimer la ligne", "Delete row")).clicked() {
-                                out.remove = Some(i);
-                            }
-                        });
-                    });
-                });
-            });
-    });
-    // frame over the content: nothing spills over the border
+        // frame over the content: nothing spills over the border
     ui.painter().rect_stroke(frame, 0.0, egui::Stroke::new(1.0, pal.frame), egui::StrokeKind::Inside);
     out
 }
 
+/// A small pencil, drawn: no font needed.
+fn pencil(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+    let at = |x: f32, y: f32| pos2(rect.left() + x * 14.0 / 24.0, rect.top() + y * 14.0 / 24.0);
+    let stroke = egui::Stroke::new(1.4, red());
+    ui.painter().add(egui::Shape::closed_line(vec![at(4.0, 20.0), at(8.0, 19.0), at(19.0, 8.0), at(16.0, 5.0), at(5.0, 16.0)], stroke));
+    ui.painter().line_segment([at(14.0, 7.0), at(17.0, 10.0)], stroke);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A value that a click writes: dashed red underline, framed with a pencil under the pointer.
+fn editable(ui: &mut egui::Ui, text: RichText) -> egui::Response {
+    let resp = ui.add(egui::Label::new(text).selectable(false).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let r = resp.rect.expand2(egui::vec2(3.0, 1.0));
+    let stroke = egui::Stroke::new(1.3, red());
+    if resp.hovered() {
+        ui.painter().rect_stroke(r, 5.0, stroke, egui::StrokeKind::Outside);
+        pencil(ui);
+    } else {
+        ui.painter().extend(egui::Shape::dashed_line(&[pos2(resp.rect.left(), r.bottom()), pos2(resp.rect.right(), r.bottom())], stroke, 3.0, 2.5));
+    }
+    resp
+}
+
 /// Cell background from the row state: pale orange if the value just changed, otherwise the group
 /// tint (with a solid bar in the group colour on the first cell).
-fn paint_row_tint(ui: &egui::Ui, changed: bool, group: Option<Color32>, first: bool) {
+fn paint_row_tint(ui: &egui::Ui, changed: bool, selected: bool, group: Option<Color32>, first: bool) {
     let rect = ui.max_rect().expand2(egui::vec2(4.0, 1.0));
+    if selected {
+        let a = crate::style::pal().accent;
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 55));
+    }
     if changed {
         ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(245, 158, 11, 60));
     }

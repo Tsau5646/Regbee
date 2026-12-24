@@ -5,6 +5,48 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - MINOR: new features and reworked ones.
 - PATCH: fixes and reliability only, nothing new.
 
+## 0.3.0
+
+### Device profiles
+- A library of profiles shared by every project: a table and its groups, with manufacturer, model, firmware and source.
+- New "Device profiles" window (Tools): search, apply, import, export, delete. Applying a profile first lists the rows it will add and skip.
+- They replace the table templates. Templates saved in a project are still listed, and can be copied to the library.
+- `regbee verify` also accepts a profile.
+
+### Trends
+- "Trend" column: a curve of the values read for each row (Expert and Custom modes).
+- Click to enlarge: values on hover, CSV export. The last 300 points are kept, in memory only.
+
+### Bits
+- A "Bit" column replaces "Signal": tick it to show bits instead of a number, all of them or a single one (one row per function, e.g. bit 3 of a status word).
+- Writing a single bit reads the register again just before, so the other bits are kept.
+
+### Readings of a row
+- The window reads up to 4 registers from the row's address, so a 16-bit row can be looked at, and switched to, 32 or 64 bits.
+
+### Scan
+- Pairs of registers that read like a 32-bit float are pointed out; adding them as one row is opt-in.
+- What answers is compared with the profiles shipped with Regbee (never with your own). None is shipped yet.
+
+### Table rows
+- Several rows can be selected: check boxes, click / Shift / Cmd on a row, or by zone, address range, name, group, value 0 or read error.
+- Delete the selection at once (Delete key); confirmation above 10 rows, and the deletion can be undone (Cmd / Ctrl+Z).
+- Deleting a row no longer clears the values read on the other rows.
+- The read-back after a write waits up to 1 s before reporting a difference: a PLC may confirm a write and apply it at its next cycle.
+- Sort by clicking a column title (display only; the saved order is unchanged).
+- "Group" shows one foldable band per group, rows without a group last.
+- The "Write" and "×" buttons of each row are gone: with writing enabled, writable values are underlined and clicked directly; rows are deleted through the selection.
+- The comparison stars and the "Compare" button are gone too: select rows, then "Compare before / after" (also in the Tools menu).
+- With writing enabled, clicking a bit of a word, a single-bit value or a coil asks for confirmation and writes it.
+
+### Fix
+- Writing to slave address 0 (broadcast, serial or RTU over TCP) no longer waits for an answer and reports a failure: the frame is sent, followed by the 200 ms turnaround pause. No read-back is offered.
+- The result messages of the write window are no longer cut off: they wrap onto several lines.
+
+### Compatibility
+- Projects and profiles made before open as they are. A project with single-bit rows opened in Regbee 0.2 shows them as whole words.
+- CSV tables gain a `bit` column.
+
 ## 0.2.2
 
 ### Fixes

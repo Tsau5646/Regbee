@@ -6,7 +6,9 @@
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText};
 use regbee::prefs::{colon, quoted, tr, Lang, Prefs, Theme, UiMode};
 use regbee::decode::*;
+use regbee::history::{self, History};
 use regbee::probe::{probe, ProbeOptions};
+use regbee::profile::Profile;
 use regbee::compare;
 use regbee::project::*;
 use regbee::protocol::{describe_request, Client, Exchange};
@@ -24,8 +26,12 @@ use std::time::{Duration, Instant};
 
 #[path = "../gui/style.rs"]
 mod style;
+#[path = "../gui/select.rs"]
+mod select;
 #[path = "../gui/table.rs"]
 mod table;
+#[path = "../gui/view.rs"]
+mod view;
 #[path = "../gui/help.rs"]
 mod help;
 #[path = "../gui/explore.rs"]
@@ -39,6 +45,10 @@ mod aqua;
 mod bits;
 #[path = "../gui/finder.rs"]
 mod finder;
+#[path = "../gui/profiles.rs"]
+mod profiles;
+#[path = "../gui/trend.rs"]
+mod trend;
 use aqua::{AquaUi, Gel};
 
 /// Border between the sidebar and the content (stronger than ordinary separators).
@@ -189,10 +199,14 @@ struct Rt {
     last: Option<Instant>,
     error: Option<String>,
     diag: Diag,
+    /// Values read, for the curves.
+    history: History,
 }
 
 struct LiveData {
     results: Vec<CheckResult>,
+    /// Numbers to plot, tied to the rows that were actually read.
+    samples: Vec<(history::Key, Option<f64>)>,
     cycle_ms: f64,
     connect_ms: Option<f64>,
     /// True if this connection replaces one lost during the same reading session
@@ -252,6 +266,7 @@ enum Msg {
     WizTested(Vec<WizTest>),
     Ping(u64, Result<f64, String>),
     Live(u64, Result<LiveData, String>),
+    Peek(Peek),
     LiveStopped(u64),
     /// Table scan finished: report, re-reads, number of addresses requested per zone.
     Explored(u64, Result<(regbee::probe::Report, Vec<explore::Pass>, u32), String>),
@@ -273,6 +288,8 @@ struct WriteDlg {
     reversible: bool,
     steps: Option<Vec<wr::Step>>,
     busy: bool,
+    /// Opened by clicking a bit: just a yes / no question, closed once written.
+    quick: bool,
 }
 
 /// Word to type to enable writing on a device.
@@ -287,7 +304,16 @@ struct JEntry {
 const JOURNAL_MAX: usize = 1000;
 
 /// Row pinned for comparison: (device, zone, wire address).
-type PinKey = (u64, String, u16);
+type PinKey = (u64, String, u16, Option<u8>);
+
+/// Identity of a row for the comparison: several rows may follow bits of one register.
+fn pin_key(dev: u64, c: &Check) -> PinKey {
+    (dev, c.zone.clone(), c.address, c.single_bit())
+}
+
+fn pinned_row(c: &Check, k: &PinKey) -> bool {
+    c.zone == k.1 && c.address == k.2 && c.single_bit() == k.3
+}
 
 /// Snapshot: values shown when "Freeze" was pressed.
 struct Snap {
@@ -335,10 +361,40 @@ struct Live {
     stop: Arc<AtomicBool>,
     checks: Arc<Mutex<Vec<Check>>>,
     interval_ms: Arc<AtomicU64>,
+    /// Extra registers to read for the readings window: (zone, address).
+    peek: Arc<Mutex<Option<(String, u16)>>>,
+}
+
+/// Registers read from a row's address for the readings window, so that a 16-bit row can still
+/// be looked at as 32 or 64 bits.
+struct Peek {
+    dev: u64,
+    zone: String,
+    address: u16,
+    /// Empty while the read is running or if it failed.
+    regs: Vec<u16>,
+    error: Option<String>,
+}
+
+/// Reads 4 registers, or fewer if the device refuses the following ones.
+fn read_ahead(c: &mut Client, dev: u64, zone: &str, address: u16) -> Peek {
+    let fc = if zone.starts_with("in") { regbee::protocol::FC_READ_INPUT } else { regbee::protocol::FC_READ_HOLDING };
+    let mut error = None;
+    for n in [4u16, 2, 1] {
+        if address.checked_add(n - 1).is_none() {
+            continue;
+        }
+        match c.read_regs(fc, address, n) {
+            Ok(regs) => return Peek { dev, zone: zone.into(), address, regs, error: None },
+            Err(e) => error = Some(e.to_string()),
+        }
+    }
+    Peek { dev, zone: zone.into(), address, regs: vec![], error }
 }
 
 enum Confirm {
     DeleteDevice(u64),
+    DeleteRows(u64, std::collections::BTreeSet<usize>),
     NewProject,
 }
 
@@ -362,9 +418,12 @@ fn sleep_or_stop(stop: &AtomicBool, ms: u64) {
     }
 }
 
+/// Shared with the live thread: rows, interval, stop flag, extra registers to read.
+type LiveShared = (Arc<Mutex<Vec<Check>>>, Arc<AtomicU64>, Arc<AtomicBool>, Arc<Mutex<Option<(String, u16)>>>);
+
 /// Repeated reading of a device table (live view).
-fn live_loop(conn: Conn, id: u64, l: (Arc<Mutex<Vec<Check>>>, Arc<AtomicU64>, Arc<AtomicBool>), once: bool, tx: Sender<Msg>, ctx: egui::Context) {
-    let (checks, interval, stop) = l;
+fn live_loop(conn: Conn, id: u64, l: LiveShared, once: bool, tx: Sender<Msg>, ctx: egui::Context) {
+    let (checks, interval, stop, peek) = l;
     let mut client: Option<Client> = None;
     let mut connect_ms: Option<f64> = None;
     let mut was_connected = false;
@@ -400,12 +459,17 @@ fn live_loop(conn: Conn, id: u64, l: (Arc<Mutex<Vec<Check>>>, Arc<AtomicU64>, Ar
             }
             res.push(run_check(client.as_mut().unwrap(), ch));
         }
+        let ahead = peek.lock().unwrap().clone();
+        if let Some((zone, address)) = ahead {
+            let _ = tx.send(Msg::Peek(read_ahead(client.as_mut().unwrap(), id, &zone, address)));
+        }
         // No answer at all: reconnect on the next cycle.
         if !res.is_empty() && !res.iter().any(responded) {
             client = None;
         }
         let cycle_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let _ = tx.send(Msg::Live(id, Ok(LiveData { results: res, cycle_ms, connect_ms: connect_ms.take(), reconnected: std::mem::take(&mut reconnected) })));
+        let samples = history::samples(&list, &res);
+        let _ = tx.send(Msg::Live(id, Ok(LiveData { results: res, samples, cycle_ms, connect_ms: connect_ms.take(), reconnected: std::mem::take(&mut reconnected) })));
         ctx.request_repaint();
         if once {
             break;
@@ -443,7 +507,7 @@ fn reread_pass(c: &mut Client, ranges: &[(regbee::probe::Zone, Vec<(u16, u16)>)]
 }
 
 fn new_check(n: usize) -> Check {
-    Check { name: format!("{} {n}", tr("Ligne", "Row")), zone: "holding".into(), address: 0, format: DataFormat::U16, order: ByteOrder::Abcd, count: None, scale: 1.0, offset: 0.0, group: String::new(), addr_style: Default::default(), unit: String::new(), bits: false }
+    Check { name: format!("{} {n}", tr("Ligne", "Row")), zone: "holding".into(), address: 0, format: DataFormat::U16, order: ByteOrder::Abcd, count: None, scale: 1.0, offset: 0.0, group: String::new(), addr_style: Default::default(), unit: String::new(), bits: false, bit: None }
 }
 
 /// Settings of the frame decoder / hex ⇄ decimal converter.
@@ -493,8 +557,9 @@ struct App {
     explore: Option<u64>,
     /// "Scan the table" window: settings, running scan and results to tick.
     ex: explore::ExploreState,
-    template_name: Option<String>,
-    templates_open: bool,
+    profiles: profiles::State,
+    /// Enlarged curve: (device, series).
+    trend_dlg: Option<(u64, history::Key)>,
     hex_open: bool,
     hex: String,
     hex_dec: DecodeSettings,
@@ -512,10 +577,23 @@ struct App {
     pins: Vec<PinKey>,
     snap: Option<Snap>,
     cmp_open: bool,
+    /// Selected rows of the table shown, the "select by" form and the deletions that can be undone.
+    sel: select::Selection,
+    criteria: select::Criteria,
+    undo: Vec<select::Removed>,
+    /// How the table is shown: sort, group bands, folded (device, group).
+    sort: Option<(view::SortBy, bool)>,
+    grouped: bool,
+    folded: HashSet<(u64, String)>,
+    /// Lines on screen, recomputed only when what they depend on changes (not with the values:
+    /// rows must not jump under the pointer).
+    lines: (u64, Vec<view::Line>),
     /// Devices with writing enabled (for the session only, turned off when the project closes).
     write_on: HashSet<u64>,
     write_dlg: Option<WriteDlg>,
     raw_dlg: Option<(u64, usize)>,
+    /// Extra registers shown in the readings window.
+    peek: Option<Peek>,
     refresh_after_write: Option<u64>,
     /// Incremented to reset the column widths.
     width_gen: u32,
@@ -561,6 +639,13 @@ impl App {
             live: None,
             interval_s: 1.0,
             confirm: None,
+            sel: Default::default(),
+            criteria: Default::default(),
+            undo: vec![],
+            sort: None,
+            grouped: false,
+            folded: Default::default(),
+            lines: (0, vec![]),
             scan_open: false,
             finder: finder::FinderState::default(),
             serial_ports: ports,
@@ -573,8 +658,8 @@ impl App {
             add_conn,
             explore: None,
             ex: explore::ExploreState::default(),
-            template_name: None,
-            templates_open: false,
+            profiles: Default::default(),
+            trend_dlg: None,
             hex_open: false,
             hex: "00 01 00 00 00 07 11 03 04 42 F6 E9 79".into(),
             hex_dec: DecodeSettings { dec2hex: false, bits: 32, kind: regbee::conv::NumKind::Float, order: ByteOrder::Abcd, scale: 1.0, offset: 0.0, dec_text: String::new(), expected: String::new(), tolerance: 0.001, skip: 0 },
@@ -593,6 +678,7 @@ impl App {
             write_on: HashSet::new(),
             write_dlg: None,
             raw_dlg: None,
+            peek: None,
             refresh_after_write: None,
             width_gen: 0,
         }
@@ -702,8 +788,11 @@ impl App {
             match m {
                 Msg::Written(id, steps) => {
                     let ok = steps.iter().all(|s| s.ok);
-                    self.status = if ok { tr("Écriture effectuée et vérifiée.", "Write done and verified.").into() } else { tr("Écriture : voir le détail dans la fenêtre (étape en échec).", "Write: see the details in the window (a step failed).").into() };
-                    if let Some(d) = self.write_dlg.as_mut().filter(|d| d.dev == id) {
+                    let broadcast = self.project.device(id).is_some_and(|d| d.conn.is_broadcast());
+                    self.status = if ok && broadcast { tr("Écriture diffusée, sans confirmation possible.", "Write broadcast, no confirmation possible.").into() } else if ok { tr("Écriture effectuée et vérifiée.", "Write done and verified.").into() } else { tr("Écriture : voir le détail dans la fenêtre (étape en échec).", "Write: see the details in the window (a step failed).").into() };
+                    if ok && self.write_dlg.as_ref().is_some_and(|d| d.dev == id && d.quick) {
+                        self.write_dlg = None;
+                    } else if let Some(d) = self.write_dlg.as_mut().filter(|d| d.dev == id) {
                         d.steps = Some(steps);
                         d.busy = false;
                     }
@@ -742,6 +831,7 @@ impl App {
                     rt.last = Some(Instant::now());
                     match r {
                         Ok(data) => {
+                            rt.history.record(history::now(), &data.samples);
                             let d = &mut rt.diag;
                             d.cycles += 1;
                             if data.connect_ms.is_some() {
@@ -792,12 +882,19 @@ impl App {
                             }
                         }
                         Err(e) => {
+                            rt.history.cut(history::now());
                             rt.status = Some(Status::Offline);
                             rt.diag.conn_errors += 1;
                             rt.diag.last_error = Some((e.clone(), Instant::now()));
                             rt.error = Some(e);
                             rt.results.clear();
                         }
+                    }
+                }
+                Msg::Peek(p) => {
+                    // ignore an answer that arrives after the window moved on or closed
+                    if self.raw_dlg.is_some_and(|(id, _)| id == p.dev) {
+                        self.peek = Some(p);
                     }
                 }
                 Msg::LiveStopped(id) => {
@@ -809,6 +906,12 @@ impl App {
                     Ok((report, passes, span)) => {
                         let table = self.project.device(id).map(|d| d.table.clone()).unwrap_or_default();
                         self.ex.finish(id, &report, &passes, span, &table);
+                        // compare with the profiles shipped with Regbee (never the user's own)
+                        let base = self.project.device(id).map(|d| d.conn.address_base.min(1) as u32).unwrap_or(0);
+                        let from = self.ex.from.max(base) - base;
+                        let range = (from as u16, (from + span.saturating_sub(1)).min(65535) as u16);
+                        let identity: Vec<String> = report.device_id.iter().flatten().map(|o| o.value.clone()).collect();
+                        self.ex.recognize(&regbee::official::profiles(), range, &identity);
                         let partial = report.zones.iter().any(|z| !z.complete);
                         self.status = if partial {
                             tr("Scan incomplet : coche ce qui t'intéresse dans la liste.", "Scan incomplete: tick what you want in the list.").into()
@@ -848,7 +951,7 @@ impl App {
         let mut added = 0;
         if let Some(d) = self.project.device_mut(id) {
             for r in rows {
-                if !d.table.iter().any(|c| c.zone == r.zone && c.address == r.address) {
+                if !d.table.iter().any(|c| c.zone == r.zone && c.address == r.address && c.single_bit() == r.single_bit()) {
                     d.table.push(r);
                     added += 1;
                 }
@@ -859,6 +962,21 @@ impl App {
             self.mark_dirty();
         }
         added
+    }
+
+    fn apply_profile(&mut self, p: &Profile) {
+        let Some(id) = self.selected else { return };
+        let Some(d) = self.project.device_mut(id) else { return };
+        let done = p.apply(d);
+        let n = d.table.len();
+        if let Some(rt) = self.rt.get_mut(&id) {
+            if rt.results.len() != n {
+                rt.results.clear();
+            }
+        }
+        self.sync_live();
+        self.mark_dirty();
+        self.status = format!("{} {}{} {} {}", tr("Profil", "Profile"), quoted(&p.name), colon(), done.added.len(), tr("ligne(s) ajoutée(s).", "row(s) added."));
     }
 
     fn sync_live(&self) {
@@ -874,10 +992,14 @@ impl App {
         self.stop_live();
         let Some(d) = self.project.device(id) else { return };
         let (conn, table) = (d.conn.clone(), d.table.clone());
-        let l = Live { dev: id, once, stop: Arc::new(AtomicBool::new(false)), checks: Arc::new(Mutex::new(table)), interval_ms: Arc::new(AtomicU64::new((self.interval_s * 1000.0) as u64)) };
-        let (c, i, s) = (l.checks.clone(), l.interval_ms.clone(), l.stop.clone());
+        // a curve only joins the points of one reading session
+        if let Some(rt) = self.rt.get_mut(&id) {
+            rt.history.cut(history::now());
+        }
+        let l = Live { dev: id, once, stop: Arc::new(AtomicBool::new(false)), checks: Arc::new(Mutex::new(table)), interval_ms: Arc::new(AtomicU64::new((self.interval_s * 1000.0) as u64)), peek: Default::default() };
+        let shared = (l.checks.clone(), l.interval_ms.clone(), l.stop.clone(), l.peek.clone());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || live_loop(conn, id, (c, i, s), once, tx, ctx));
+        std::thread::spawn(move || live_loop(conn, id, shared, once, tx, ctx));
         self.live = Some(l);
     }
 
@@ -1006,6 +1128,9 @@ impl App {
                 self.write_dlg = None;
                 self.selected = p.devices.first().map(|d| d.id);
                 self.project = p;
+                // device numbers start again in another project
+                self.undo.clear();
+                self.sel = Default::default();
                 self.rt.clear();
                 self.project_file = Some(path.clone());
                 self.mark_dirty();
@@ -1072,14 +1197,14 @@ impl App {
     /// Latest displayed value of a row (if the last read succeeded).
     fn current_value(&self, key: &PinKey) -> Option<String> {
         let d = self.project.device(key.0)?;
-        let i = d.table.iter().position(|c| c.zone == key.1 && c.address == key.2)?;
+        let i = d.table.iter().position(|c| pinned_row(c, key))?;
         let r = self.rt.get(&key.0)?.results.get(i)?;
         if r.ok { r.value.clone() } else { None }
     }
 
     fn row_name(&self, key: &PinKey) -> Option<(String, String, String)> {
         let d = self.project.device(key.0)?;
-        let c = d.table.iter().find(|c| c.zone == key.1 && c.address == key.2)?;
+        let c = d.table.iter().find(|c| pinned_row(c, key))?;
         Some((d.name.clone(), c.name.clone(), c.unit.clone()))
     }
 
@@ -1102,7 +1227,7 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             for (id, conn, table) in jobs {
-                let l = (Arc::new(Mutex::new(table)), Arc::new(AtomicU64::new(1000)), Arc::new(AtomicBool::new(false)));
+                let l = (Arc::new(Mutex::new(table)), Arc::new(AtomicU64::new(1000)), Arc::new(AtomicBool::new(false)), Default::default());
                 live_loop(conn, id, l, true, tx.clone(), ctx.clone());
             }
         });
@@ -1141,7 +1266,7 @@ impl App {
         let n_changed = rows.iter().filter(|r| r.6).count();
         let info = match &self.snap {
             Some(s) => format!("{} {} UTC · {} {}", t("Valeurs figées à", "Values frozen at"), &report::utc_string(s.at)[11..], n_changed, t("ligne(s) ont changé", "row(s) changed")),
-            None => t("Aucun point figé : épingle des lignes (★ dans la table), puis « Figer ».", "No frozen point: pin some rows (★ in the table), then press “Freeze”.").to_string(),
+            None => t("Aucun point figé : sélectionne des lignes dans la table puis « Comparer avant / après », ensuite « Figer ».", "No frozen point: select rows in the table and use “Compare before / after”, then press “Freeze”.").to_string(),
         };
         OsWindow::new(t("Comparer avant / après", "Compare before / after")).open(&mut open).default_width(680.0).show(ctx, |ui| {
             ui.label(RichText::new(info).color(grey()));
@@ -1162,7 +1287,7 @@ impl App {
                     for d in &self.project.devices {
                         ui.collapsing(d.name.clone(), |ui| {
                             for c in &d.table {
-                                let key = (d.id, c.zone.clone(), c.address);
+                                let key = pin_key(d.id, c);
                                 let mut on = self.pins.contains(&key);
                                 if ui.gel_check(&mut on, &c.name).changed() {
                                     if on {
@@ -1178,7 +1303,7 @@ impl App {
             });
             ui.separator();
             if rows.is_empty() {
-                ui.label(RichText::new(t("Rien à comparer. Utilise « + Ajouter des lignes » ou ☆ dans la table (modes Expert / Personnalisé).", "Nothing to compare. Use “+ Add rows” or ☆ in the table (Expert / Custom modes).")).color(grey()));
+                ui.label(RichText::new(t("Rien à comparer. Utilise « + Ajouter des lignes » ou sélectionne-les dans la table.", "Nothing to compare. Use “+ Add rows” or select them in the table.")).color(grey()));
             } else {
                 egui::Grid::new("cmp_grid").num_columns(5).striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
                     for h in [t("Appareil", "Device"), t("Ligne", "Row"), t("Avant", "Before"), t("Maintenant", "Now"), t("Écart", "Change")] {
@@ -1213,13 +1338,60 @@ impl App {
     }
 
     /// Readings of a row: raw registers and all their interpretations.
+    /// Keeps the extra registers of the readings window up to date: through the live view if it
+    /// runs (a serial port can only be opened once), with a single read otherwise.
+    fn sync_peek(&mut self, ctx: &egui::Context, target: Option<(u64, String, u16)>) {
+        if let Some(l) = &self.live {
+            let want = target.as_ref().filter(|t| t.0 == l.dev && !l.once).map(|t| (t.1.clone(), t.2));
+            let through_live = want.is_some();
+            *l.peek.lock().unwrap() = want;
+            if through_live {
+                return;
+            }
+        }
+        let Some((dev, zone, address)) = target else {
+            self.peek = None;
+            return;
+        };
+        if self.peek.as_ref().is_some_and(|p| p.dev == dev && p.zone == zone && p.address == address) {
+            return;
+        }
+        let Some(conn) = self.project.device(dev).map(|d| d.conn.clone()) else { return };
+        self.peek = Some(Peek { dev, zone: zone.clone(), address, regs: vec![], error: None });
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let p = match conn.connect() {
+                Ok(mut c) => {
+                    attach_log(&mut c, dev, &tx, &ctx);
+                    read_ahead(&mut c, dev, &zone, address)
+                }
+                Err(e) => Peek { dev, zone, address, regs: vec![], error: Some(e) },
+            };
+            let _ = tx.send(Msg::Peek(p));
+            ctx.request_repaint();
+        });
+    }
+
     fn raw_window(&mut self, ctx: &egui::Context) {
+        let target = self.raw_dlg.and_then(|(id, row)| {
+            let c = self.project.device(id)?.table.get(row)?;
+            (!c.is_bit_zone()).then(|| (id, c.zone.clone(), c.address))
+        });
+        self.sync_peek(ctx, target);
         let Some((dev_id, row)) = self.raw_dlg else { return };
         let Some(chk) = self.project.device(dev_id).and_then(|d| d.table.get(row)).cloned() else {
             self.raw_dlg = None;
             return;
         };
-        let regs: Vec<u16> = self.rt.get(&dev_id).and_then(|r| r.results.get(row)).map(|r| r.raw.clone()).unwrap_or_default();
+        let mut regs: Vec<u16> = self.rt.get(&dev_id).and_then(|r| r.results.get(row)).map(|r| r.raw.clone()).unwrap_or_default();
+        let own = regs.len();
+        let peek = self.peek.as_ref().filter(|p| p.dev == dev_id && p.zone == chk.zone && p.address == chk.address);
+        let peek_error = peek.and_then(|p| p.error.clone());
+        let reading = !chk.is_bit_zone() && peek.is_none_or(|p| p.regs.is_empty() && p.error.is_none());
+        if let Some(p) = peek.filter(|p| p.regs.len() > regs.len()) {
+            regs = p.regs.clone();
+        }
+        let mut read_again = false;
         let base = self.project.device(dev_id).map(|d| d.conn.address_base.min(1) as usize).unwrap_or(0);
         let pal = style::pal();
         let mut open = true;
@@ -1232,11 +1404,35 @@ impl App {
         let mut toggled: Option<u32> = None;
         OsWindow::new(format!("{} {}", tr("Lectures de la ligne", "Readings of row"), quoted(&chk.name))).id_salt("raw").open(&mut open).default_width(640.0).show(ctx, |ui| {
             if regs.is_empty() {
-                ui.label(RichText::new(tr("Pas encore de lecture pour cette ligne : lance « Lire une fois » ou « Vue en direct ».", "No reading yet for this row: use “Read once” or “Live view”.")).color(grey()));
+                let text = match &peek_error {
+                    Some(e) => format!("{} {e}", tr("Lecture impossible :", "Read failed:")),
+                    None if reading => tr("Lecture en cours…", "Reading…").to_string(),
+                    None => tr("Pas encore de lecture pour cette ligne : lance « Lire une fois » ou « Vue en direct ».", "No reading yet for this row: use “Read once” or “Live view”.").to_string(),
+                };
+                ui.label(RichText::new(text).color(grey()));
+                read_again = !chk.is_bit_zone() && !reading && ui.gel(tr("↻ Relire", "↻ Read again")).clicked();
                 return;
             }
             ui.label(RichText::new(tr("Clique sur une valeur pour l'appliquer à la ligne (format et ordre des octets). La valeur actuellement utilisée est en bleu.", "Click a value to apply it to the row (format and byte order). The value currently in use is in blue.")).small().color(grey()));
             ui.add_space(6.0);
+            if !chk.is_bit_zone() {
+                ui.horizontal_wrapped(|ui| {
+                    let note = if reading {
+                        tr("Lecture des registres suivants…", "Reading the next registers…").to_string()
+                    } else if regs.len() > own {
+                        format!("{} {} {}", tr("La ligne lit", "The row reads"), own, tr("registre(s) : les suivants sont lus en plus, pour voir les lectures sur 32 et 64 bits.", "register(s): the following ones are read too, to show the 32- and 64-bit readings."))
+                    } else if let Some(e) = &peek_error {
+                        format!("{} {e}", tr("Registres suivants illisibles :", "Cannot read the next registers:"))
+                    } else {
+                        String::new()
+                    };
+                    if !note.is_empty() {
+                        ui.label(RichText::new(note).small().color(grey()));
+                    }
+                    read_again = ui.gel_small(tr("↻ Relire", "↻ Read again")).clicked();
+                });
+                ui.add_space(4.0);
+            }
             // ---- raw registers
             ui.label(RichText::new(tr("Registres bruts", "Raw registers")).family(style::semibold()));
             egui::Grid::new(("raw_regs", dev_id, row)).num_columns(4).spacing([18.0, 3.0]).show(ui, |ui| {
@@ -1350,6 +1546,9 @@ impl App {
                 ui.label(RichText::new(ascii).monospace());
             });
         });
+        if read_again {
+            self.peek = None;
+        }
         if let Some((f, o)) = apply {
             if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
                 c.format = f;
@@ -1361,18 +1560,24 @@ impl App {
             self.mark_dirty();
             self.sync_live();
             self.status = format!("{} {}{} {}, {}", tr("Ligne", "Row"), quoted(&chk.name), colon(), f.label(), o.label());
+            // a wider format covers the next addresses: say which rows now read inside it
+            let end = chk.address as u32 + f.regs().unwrap_or(1) as u32;
+            let inside: Vec<String> = self.project.device(dev_id).map(|d| d.table.iter().filter(|c| c.zone == chk.zone && c.address > chk.address && (c.address as u32) < end).map(|c| quoted(&c.name)).collect()).unwrap_or_default();
+            if !inside.is_empty() {
+                self.status += &format!(" · {} {}", tr("à supprimer sans doute, déjà compris dans cette valeur :", "probably to delete, already part of this value:"), inside.join(", "));
+            }
         }
         if show_bits != chk.bits {
             if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
                 c.bits = show_bits;
+                c.bit = None;
             }
             self.mark_dirty();
         }
-        if let (Some(i), Some((nb, kind)), Some(l)) = (toggled, layout, logical) {
-            if let Ok(raw) = regbee::conv::decode_logical(l ^ (1u64 << i), nb, kind) {
-                let text = regbee::conv::scaled(&raw, chk.scale, chk.offset);
-                self.write_dlg = Some(WriteDlg { dev: dev_id, check: Some(chk.clone()), text, gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
-            }
+        if let (Some(i), Some(l)) = (toggled, logical) {
+            let one = Check { bits: true, bit: Some(i as u8), ..chk.clone() };
+            let text = (((l >> i) & 1) ^ 1).to_string();
+            self.write_dlg = Some(WriteDlg { dev: dev_id, check: Some(one), text, gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
         }
         if !open {
             self.raw_dlg = None;
@@ -1387,23 +1592,31 @@ impl App {
         let red = red();
         let on = self.write_on.contains(&dev.id);
         let (mut open, mut enable, mut do_write) = (true, false, false);
+        let mut cancel = false;
         let title = if dlg.check.is_some() { t("Écrire une valeur", "Write a value") } else { t("Activer l'écriture", "Enable writing") };
         let current = dlg.check.as_ref().and_then(|c| {
-            let i = dev.table.iter().position(|x| x.zone == c.zone && x.address == c.address)?;
+            let i = dev.table.iter().position(|x| x.zone == c.zone && x.address == c.address && x.single_bit() == c.single_bit())?;
             let r = self.rt.get(&dev.id)?.results.get(i)?;
             if r.ok { r.value.clone() } else { None }
         });
-        let plan = dlg.check.as_ref().map(|c| wr::plan(c, &dlg.text));
+        // a single-bit write needs the registers: from the table, or from the readings window
+        let regs = dlg.check.as_ref().and_then(|c| {
+            let read = dev.table.iter().enumerate().find(|(_, x)| x.zone == c.zone && x.address == c.address && x.format == c.format);
+            read.and_then(|(i, _)| self.rt.get(&dev.id)?.results.get(i)).map(|r| r.raw.clone()).filter(|r| !r.is_empty())
+        });
+        let plan = dlg.check.as_ref().map(|c| wr::plan_with(c, &dlg.text, regs.as_deref().unwrap_or(&[])));
         OsWindow::new(title).id_salt("write").open(&mut open).resizable(false).show(ctx, |ui| {
             if let Some(c) = &dlg.check {
                 ui.label(RichText::new(format!("{} · {} {}", c.name, table::zone_label(&c.zone), c.address as u32 + dev.conn.address_base.min(1) as u32)).strong());
-                ui.label(format!("{} {}  ·  {} {}", t("Appareil :", "Device:"), dev.name, t("valeur actuelle :", "current value:"), current.clone().unwrap_or_else(|| "—".into())));
+                if !dlg.quick {
+                    ui.label(format!("{} {}  ·  {} {}", t("Appareil :", "Device:"), dev.name, t("valeur actuelle :", "current value:"), current.clone().unwrap_or_else(|| "—".into())));
+                }
                 ui.add_space(6.0);
             }
             if !on {
                 ui.label(RichText::new(format!("{} {}. {}", t("⚠ L'écriture est désactivée pour", "⚠ Writing is disabled for"), quoted(&dev.name), t("Écrire peut modifier le fonctionnement de l'équipement, voire arrêter un procédé : ne jamais utiliser sur un équipement en production.", "Writing can change how the equipment works, even stop a process: never use on production equipment."))).color(red));
                 ui.add_space(4.0);
-                ui.label(format!("{} {WRITE_WORD}. {}", t("Pour l'activer, tape le mot", "To enable it, type the word"), t("Ensuite un clic sur « Écrire » suffit pour écrire sur cet appareil, jusqu'à ce que tu désactives l'écriture (elle est aussi coupée à la fermeture du projet).", "After that, one click on “Write” is enough to write to this device, until you disable writing (it is also switched off when the project closes).")));
+                ui.label(format!("{} {WRITE_WORD}. {}", t("Pour l'activer, tape le mot", "To enable it, type the word"), t("Ensuite un clic sur une valeur (soulignée en rouge) suffit pour l'écrire sur cet appareil, avec confirmation, jusqu'à ce que tu désactives l'écriture (elle est aussi coupée à la fermeture du projet).", "After that, a click on a value (underlined in red) is enough to write it to this device, with confirmation, until you disable writing (it is also switched off when the project closes).")));
                 let gr = ui.add(egui::TextEdit::singleline(&mut dlg.gate).hint_text(WRITE_WORD).desired_width(200.0));
                 if dlg.gate.is_empty() {
                     gr.request_focus();
@@ -1417,7 +1630,32 @@ impl App {
                 return;
             }
             let Some(c) = dlg.check.clone() else { return };
-            if dlg.steps.is_none() {
+            if dlg.quick && dlg.steps.is_none() {
+                ui.label(RichText::new(format!("{} {} {} {} ?", t("Passer", "Set"), quoted(&c.name), t("à", "to"), dlg.text)).size(15.0).strong());
+                match plan.as_ref() {
+                    // a single bit of a register is planned again from a fresh read when writing
+                    Some(Ok(p)) => {
+                        ui.label(RichText::new(format!("{} · {}", p.fc_name(), dev.name)).small().color(grey()));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(e).color(red));
+                    }
+                    None => {}
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let ready = matches!(plan, Some(Ok(_))) && !dlg.busy;
+                    if ui.add_enabled(ready, Gel::new(RichText::new(t("Oui, écrire", "Yes, write")).color(Color32::WHITE)).fill(red)).clicked() {
+                        do_write = true;
+                    }
+                    if ui.gel(t("Annuler", "Cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+                if dlg.busy {
+                    ui.label(RichText::new(t("Écriture en cours…", "Writing…")).color(grey()));
+                }
+            } else if dlg.steps.is_none() {
                 ui.horizontal(|ui| {
                     ui.label(t("Valeur à écrire :", "Value to write:"));
                     let r = ui.add(egui::TextEdit::singleline(&mut dlg.text).desired_width(140.0));
@@ -1453,7 +1691,7 @@ impl App {
                         for n in &p.notes {
                             ui.label(RichText::new(format!("⚠ {n}")).color(orange()));
                         }
-                        if dev.conn.link == Link::Serial && dev.conn.unit == 0 {
+                        if dev.conn.is_broadcast() {
                             ui.label(RichText::new(t("⚠ Esclave 0 = diffusion (broadcast) : aucune réponse ne reviendra.", "⚠ Slave 0 = broadcast: no answer will come back.")).color(orange()));
                         }
                     }
@@ -1463,8 +1701,13 @@ impl App {
                     _ => {}
                 }
                 ui.add_space(4.0);
-                ui.gel_check(&mut dlg.verify, t("Relire pour vérifier", "Read back to check"));
-                ui.gel_check(&mut dlg.reversible, t("Test réversible (écrit, vérifie, puis remet l'ancienne valeur)", "Reversible test (writes, checks, then restores the old value)"));
+                if dev.conn.is_broadcast() {
+                    (dlg.verify, dlg.reversible) = (false, false);
+                }
+                ui.add_enabled_ui(!dev.conn.is_broadcast(), |ui| {
+                    ui.gel_check(&mut dlg.verify, t("Relire pour vérifier", "Read back to check"));
+                    ui.gel_check(&mut dlg.reversible, t("Test réversible (écrit, vérifie, puis remet l'ancienne valeur)", "Reversible test (writes, checks, then restores the old value)"));
+                });
                 ui.add_space(6.0);
                 let ready = matches!(plan, Some(Ok(_))) && !dlg.busy;
                 let label = format!("{} {} {} {}", t("Écrire", "Write"), if dlg.text.trim().is_empty() { "…" } else { dlg.text.trim() }, t("dans", "in"), quoted(&c.name));
@@ -1480,7 +1723,7 @@ impl App {
                 }
             } else if let Some(steps) = &dlg.steps {
                 for s in steps {
-                    style::status_text(ui, if s.ok { "✔" } else { "✘" }, if s.ok { green() } else { red }, s.text.clone(), false);
+                    style::status_wrapped(ui, if s.ok { "✔" } else { "✘" }, if s.ok { green() } else { red }, s.text.clone());
                 }
                 ui.add_space(6.0);
                 if ui.gel(t("Écrire une autre valeur", "Write another value")).clicked() {
@@ -1518,7 +1761,7 @@ impl App {
                 });
             }
         }
-        if open {
+        if open && !cancel {
             self.write_dlg = Some(dlg);
         }
     }
@@ -1756,8 +1999,8 @@ impl App {
                 if item(ui, t("Décodeur de trame hexa", "Hex frame decoder"), None, true) {
                     self.hex_open = true;
                 }
-                if item(ui, t("Gérer les modèles de table", "Manage table templates"), None, true) {
-                    self.templates_open = true;
+                if item(ui, t("Profils d'équipements", "Device profiles"), None, true) {
+                    self.profiles.open();
                 }
             });
             ui.menu_button(t("Aide", "Help"), |ui| {
@@ -2014,10 +2257,6 @@ impl App {
                 }
             }
             ui.separator();
-            let cmp_label = format!("{} ({})", self.t("Comparer", "Compare"), self.pins.len());
-            if ui.add(Gel::new(cmp_label).wait()).on_hover_text(self.t("Comparer des lignes avant / après, sur un ou plusieurs appareils", "Compare chosen rows, before / after, on one or several devices")).clicked() {
-                self.cmp_open = true;
-            }
             let w_on = self.write_on.contains(&id);
             let wlabel = if w_on { RichText::new(self.t("Écriture ACTIVE", "Write ACTIVE")).color(Color32::WHITE).strong() } else { RichText::new(self.t("Écriture", "Write")) };
             let mut wbtn = Gel::new(wlabel);
@@ -2029,7 +2268,7 @@ impl App {
                     self.write_on.remove(&id);
                     self.status = format!("{} {}", tr("Écriture désactivée pour", "Writing disabled for"), quoted(&dev.name));
                 } else {
-                    self.write_dlg = Some(WriteDlg { dev: id, check: None, text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
+                    self.write_dlg = Some(WriteDlg { dev: id, check: None, text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
                 }
             }
             ui.gel_popover(self.t("Groupes", "Groups"), |ui| {
@@ -2049,23 +2288,12 @@ impl App {
                     self.explore = Some(id);
                     ui.close();
                 }
-                ui.menu_button(tr("Appliquer un modèle", "Apply a template"), |ui| {
-                    if self.project.templates.is_empty() {
-                        ui.label(RichText::new(tr("Aucun modèle enregistré", "No saved template")).color(grey()));
-                    }
-                    for t in self.project.templates.clone() {
-                        if ui.gel(format!("{} ({} {})", t.name, t.rows.len(), tr("lignes", "rows"))).clicked() {
-                            for r in t.rows {
-                                if !dev.table.iter().any(|c| c.zone == r.zone && c.address == r.address) {
-                                    dev.table.push(r);
-                                }
-                            }
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.add_enabled(!dev.table.is_empty(), Gel::new(tr("Enregistrer cette table comme modèle…", "Save this table as a template…"))).clicked() {
-                    self.template_name = Some(dev.name.clone());
+                if ui.gel(tr("Appliquer un profil…", "Apply a profile…")).clicked() {
+                    self.profiles.open();
+                    ui.close();
+                }
+                if ui.add_enabled(!dev.table.is_empty(), Gel::new(tr("Enregistrer cette table comme profil…", "Save this table as a profile…"))).clicked() {
+                    self.profiles.save_table(Profile::from_device(&dev.name, &dev));
                     ui.close();
                 }
             });
@@ -2089,6 +2317,144 @@ impl App {
         });
         ui.separator();
 
+        // Selection of rows
+        self.sel.follow(id, dev.table.len());
+        let mut delete: Option<std::collections::BTreeSet<usize>> = None;
+        let mut undo = false;
+        let can_undo = self.undo.last().is_some_and(|r| r.dev == id);
+        // keys act on the rows only when no field is being typed in
+        if !ui.ctx().egui_wants_keyboard_input() && self.confirm.is_none() {
+            use egui::{Key, Modifiers};
+            let (del, all, none, z) = ui.ctx().input_mut(|i| {
+                let del = !self.sel.rows.is_empty() && (i.consume_key(Modifiers::NONE, Key::Delete) | i.consume_key(Modifiers::NONE, Key::Backspace) | i.consume_key(Modifiers::COMMAND, Key::Backspace));
+                (del, i.consume_key(Modifiers::COMMAND, Key::A), i.consume_key(Modifiers::NONE, Key::Escape), can_undo && i.consume_key(Modifiers::COMMAND, Key::Z))
+            });
+            if del {
+                delete = Some(self.sel.rows.clone());
+            }
+            if all {
+                self.sel.set(0..dev.table.len());
+            }
+            if none {
+                self.sel.clear();
+            }
+            undo |= z;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.gel_popover(tr("Sélectionner", "Select"), |ui| {
+                let n = dev.table.len();
+                ui.horizontal(|ui| {
+                    if ui.gel(tr("Tout", "All")).clicked() {
+                        self.sel.set(0..n);
+                    }
+                    if ui.gel(tr("Rien", "None")).clicked() {
+                        self.sel.clear();
+                    }
+                    if ui.gel(tr("Inverser", "Invert")).clicked() {
+                        let rows: Vec<usize> = (0..n).filter(|i| !self.sel.rows.contains(i)).collect();
+                        self.sel.set(rows);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.gel(tr("Valeur à 0", "Value 0")).clicked() {
+                        self.sel.set(select::zero_rows(&dev.table, res));
+                    }
+                    if ui.gel(tr("En erreur", "In error")).clicked() {
+                        let rows: Vec<usize> = res.iter().enumerate().filter(|(_, r)| !r.ok && res.len() == n).map(|(i, _)| i).collect();
+                        self.sel.set(rows);
+                    }
+                });
+                if !dev.groups.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("Groupe :", "Group:"));
+                        for g in &dev.groups {
+                            if ui.gel_small(g.name.clone()).clicked() {
+                                let rows: Vec<usize> = dev.table.iter().enumerate().filter(|(_, c)| c.group == g.name).map(|(i, _)| i).collect();
+                                self.sel.set(rows);
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                let c = &mut self.criteria;
+                ui.horizontal(|ui| {
+                    ui.label("Zone");
+                    for (z, label) in [("", tr("Toutes", "All")), ("holding", "Holding"), ("input", "Input"), ("coil", "Coil"), ("discrete", "Discrete")] {
+                        ui.choice_value(&mut c.zone, z.to_string(), label);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr("Adresse de", "Address from"));
+                    ui.add(egui::TextEdit::singleline(&mut c.from).desired_width(70.0));
+                    ui.label(tr("à", "to"));
+                    ui.add(egui::TextEdit::singleline(&mut c.to).desired_width(70.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(tr("Nom contient", "Name contains"));
+                    ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(160.0));
+                });
+                if ui.add_enabled(!c.is_empty(), Gel::new(tr("Sélectionner ces lignes", "Select these rows"))).clicked() {
+                    self.sel.set(c.rows(&dev));
+                }
+            });
+            if !dev.groups.is_empty() {
+                ui.gel_check(&mut self.grouped, tr("Grouper", "Group"));
+                if self.grouped {
+                    if ui.gel_small(tr("Tout plier", "Fold all")).clicked() {
+                        self.folded.extend(dev.groups.iter().map(|g| (id, g.name.clone())).chain([(id, String::new())]));
+                    }
+                    if ui.gel_small(tr("Tout déplier", "Unfold all")).clicked() {
+                        self.folded.retain(|(d, _)| *d != id);
+                    }
+                }
+            }
+            if let Some((by, _)) = self.sort {
+                let name = match by {
+                    view::SortBy::Name => tr("nom", "name"),
+                    view::SortBy::Zone => "zone",
+                    view::SortBy::Address => tr("adresse", "address"),
+                    view::SortBy::Format => "type",
+                    view::SortBy::Group => tr("groupe", "group"),
+                    view::SortBy::Value => tr("valeur", "value"),
+                };
+                if ui.gel_small(format!("× {} {name}", tr("Tri :", "Sorted by"))).on_hover_text(tr("Revenir à l'ordre de la table", "Back to the table's order")).clicked() {
+                    self.sort = None;
+                }
+            }
+            let picked = self.sel.rows.len();
+            if picked > 0 {
+                ui.label(RichText::new(format!("{picked} {}", tr("sélectionnée(s)", "selected"))).strong());
+                // rows of a folded group are selected too: say so before anything is deleted
+                let shown = view::visible(&self.lines.1);
+                let hidden = self.sel.rows.iter().filter(|i| !shown.contains(i)).count();
+                if hidden > 0 && self.grouped {
+                    ui.label(RichText::new(format!("({} {hidden} {})", tr("dont", "including"), tr("dans des groupes pliés", "in folded groups"))).color(orange()));
+                }
+                if ui.gel(tr("Comparer avant / après", "Compare before / after")).clicked() {
+                    // added to the rows already there: other devices can be compared together
+                    for c in self.sel.rows.iter().filter_map(|&i| dev.table.get(i)) {
+                        let key = pin_key(id, c);
+                        if !self.pins.contains(&key) {
+                            self.pins.push(key);
+                        }
+                    }
+                    self.cmp_open = true;
+                }
+                if ui.add(Gel::new(tr("Supprimer la sélection", "Delete selection")).stop()).clicked() {
+                    delete = Some(self.sel.rows.clone());
+                }
+                if ui.gel(tr("Désélectionner", "Unselect")).clicked() {
+                    self.sel.clear();
+                }
+            }
+            if can_undo {
+                let n = self.undo.last().map_or(0, |r| r.len());
+                if ui.gel(format!("↶ {} ({n})", tr("Annuler la suppression", "Undo deletion"))).clicked() {
+                    undo = true;
+                }
+            }
+        });
+
         // Table
         let before = dev.table.clone();
         let lang = self.prefs.lang;
@@ -2104,7 +2470,7 @@ impl App {
             if mode == UiMode::Custom {
                 ui.separator();
                 let cc = &mut self.prefs.custom_cols;
-                for (flag, fr, en) in [(&mut cc.zone, "Zone", "Zone"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef./décalage", "Scale/offset"), (&mut cc.unit, "Unité", "Unit"), (&mut cc.raw, "Brut", "Raw")] {
+                for (flag, fr, en) in [(&mut cc.zone, "Zone", "Zone"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef./décalage", "Scale/offset"), (&mut cc.unit, "Unité", "Unit"), (&mut cc.raw, "Brut", "Raw"), (&mut cc.trend, "Tendance", "Trend")] {
                     changed |= ui.gel_check(flag, lang.pick(fr, en)).changed();
                 }
             }
@@ -2121,41 +2487,92 @@ impl App {
                 }
             }
         });
-        let pinned: Vec<bool> = dev.table.iter().map(|c| self.pins.contains(&(id, c.zone.clone(), c.address))).collect();
         let mut changed: HashMap<usize, String> = HashMap::new();
         if let Some(snap) = &self.snap {
             for (i, c) in dev.table.iter().enumerate() {
-                let (Some(before), Some(Some(now))) = (snap.vals.get(&(id, c.zone.clone(), c.address)), res.get(i).filter(|r| r.ok).map(|r| r.value.as_ref())) else { continue };
+                let (Some(before), Some(Some(now))) = (snap.vals.get(&pin_key(id, c)), res.get(i).filter(|r| r.ok).map(|r| r.value.as_ref())) else { continue };
                 if compare::changed(before, now) {
                     changed.insert(i, before.clone());
                 }
             }
         }
-        let opts = table::TableOpts { lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id) };
+        let grouped = self.grouped && !dev.groups.is_empty();
+        let folded: HashSet<String> = self.folded.iter().filter(|(d, _)| *d == id).map(|(_, g)| g.clone()).collect();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (id, dev.table.len(), grouped, self.sort.map(|(b, up)| (b as u8, up))).hash(&mut h);
+            if grouped {
+                let mut f: Vec<&String> = folded.iter().collect();
+                f.sort();
+                f.hash(&mut h);
+                dev.groups.iter().for_each(|g| g.name.hash(&mut h));
+                dev.table.iter().for_each(|c| c.group.hash(&mut h));
+            }
+            // a sort on the values waits for the first reading
+            (self.sort.map(|s| s.0) == Some(view::SortBy::Value) && res.len() == dev.table.len()).hash(&mut h);
+            h.finish()
+        };
+        if key != self.lines.0 {
+            self.lines = (key, view::lines(&dev.table, res, &dev.groups, self.sort, grouped, &folded));
+        }
+        let lines = self.lines.1.clone();
+        let opts = table::TableOpts { lines: &lines, sort: self.sort, lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history), selected: &self.sel.rows };
         if dev.table.is_empty() {
             ui.add_space(20.0);
             ui.label(RichText::new(self.t("Table vide. Utilise « + Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “+ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
         }
         let tout = table::table_ui(ui, &mut dev, &opts);
-        let remove = tout.remove;
+        if let Some(all) = tout.check_all {
+            self.sel.set(if all { 0..dev.table.len() } else { 0..0 });
+        }
+        let order = view::visible(&lines);
+        if let Some((i, shift)) = tout.check {
+            self.sel.check(i, shift, &order);
+        }
+        if let Some((i, shift, cmd)) = tout.click {
+            self.sel.click(i, shift, cmd, &order);
+        }
+        if let Some((rows, on)) = tout.check_group {
+            for i in rows {
+                if on {
+                    self.sel.rows.insert(i);
+                } else {
+                    self.sel.rows.remove(&i);
+                }
+            }
+        }
+        if let Some(by) = tout.sort_by {
+            self.sort = view::next_sort(self.sort, by);
+        }
+        if let Some(g) = tout.fold {
+            if !self.folded.remove(&(id, g.clone())) {
+                self.folded.insert((id, g));
+            }
+        }
+        if let Some((i, bit, on)) = tout.set_bit {
+            if let Some(mut c) = dev.table.get(i).cloned() {
+                if let Some(n) = bit {
+                    (c.bits, c.bit) = (true, Some(n as u8));
+                    // a coil is one bit already: no bit number to show
+                    if c.zone != "coil" {
+                        c.name = format!("{} · bit {n}", c.name);
+                    }
+                }
+                self.write_dlg = Some(WriteDlg { dev: id, check: Some(c), text: (on as u8).to_string(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: true });
+            }
+        }
         if let Some(i) = tout.open_raw {
             self.raw_dlg = Some((id, i));
+            self.peek = None;
         }
         if let Some(i) = tout.write_row {
             if let Some(c) = dev.table.get(i) {
-                self.write_dlg = Some(WriteDlg { dev: id, check: Some(c.clone()), text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false });
+                self.write_dlg = Some(WriteDlg { dev: id, check: Some(c.clone()), text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
             }
         }
-        if let Some(i) = tout.toggle_pin {
-            if let Some(c) = dev.table.get(i) {
-                let key = (id, c.zone.clone(), c.address);
-                match self.pins.iter().position(|k| *k == key) {
-                    Some(p) => {
-                        self.pins.remove(p);
-                    }
-                    None => self.pins.push(key),
-                }
-            }
+        if let Some(c) = tout.open_trend.and_then(|i| dev.table.get(i)) {
+            self.trend_dlg = Some((id, history::Key::of(c)));
         }
         if let Some((from, to)) = tout.moved {
             // the dropped row takes the place and group of the target row; results move with it
@@ -2168,15 +2585,39 @@ impl App {
                         move_row(&mut rt.results, from, to);
                     }
                 }
+                self.sel.clear();
+                self.lines.0 = 0;
             }
         }
-        if let Some(i) = remove {
-            dev.table.remove(i);
+        if let Some(rows) = delete {
+            if rows.len() > select::CONFIRM_ABOVE {
+                self.confirm = Some(Confirm::DeleteRows(id, rows));
+            } else {
+                let results = self.rt.get_mut(&id).map(|r| &mut r.results);
+                select::remember(&mut self.undo, select::remove_rows(id, &mut dev.table, results, &rows));
+                self.sel.clear();
+                self.raw_dlg = None;
+            }
+        }
+        if undo {
+            if let Some(removed) = self.undo.pop() {
+                let results = self.rt.get_mut(&id).map(|r| &mut r.results);
+                select::restore_rows(&mut dev.table, results, removed);
+                self.sel.clear();
+                self.raw_dlg = None;
+            }
         }
 
         if reset_diag {
             if let Some(rt) = self.rt.get_mut(&id) {
                 rt.diag = Diag::default();
+            }
+        }
+
+        // other connection settings may reach another device: its curves start again
+        if dev.conn != orig.conn {
+            if let Some(rt) = self.rt.get_mut(&id) {
+                rt.history.clear();
             }
         }
 
@@ -2667,6 +3108,12 @@ impl App {
                     self.ex.result_dev = None;
                     self.explore = None;
                 }
+                explore::Action::ApplyProfile(p) => {
+                    self.selected = Some(id);
+                    self.apply_profile(&p);
+                    self.ex.result_dev = None;
+                    self.explore = None;
+                }
                 explore::Action::None => {}
             }
             if !open {
@@ -2676,59 +3123,38 @@ impl App {
             }
         }
 
-        // ---- Save as template
-        if let Some(mut name) = self.template_name.take() {
-            let mut keep = true;
-            let mut win_open = true;
-            OsWindow::new(tr("Enregistrer comme modèle", "Save as template")).id_salt("tpl_save").open(&mut win_open).resizable(false).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Nom du modèle :", "Template name:"));
-                    ui.text_edit_singleline(&mut name);
-                });
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!name.trim().is_empty(), Gel::new(tr("Enregistrer", "Save")).primary()).clicked() {
-                        if let Some(d) = self.selected.and_then(|id| self.project.device(id)) {
-                            let rows = d.table.clone();
-                            self.project.templates.retain(|t| t.name != name.trim());
-                            self.project.templates.push(Template { name: name.trim().to_string(), rows });
-                            self.status = format!("{} {} {}.", tr("Modèle", "Template"), quoted(name.trim()), tr("enregistré", "saved"));
-                            self.dirty = true;
-                        }
-                        keep = false;
+        // ---- Device profiles
+        let device = self.selected.and_then(|id| self.project.device(id));
+        for action in self.profiles.show(ctx, device, &self.project.templates, self.prefs.lang) {
+            match action {
+                profiles::Action::Apply(p) => self.apply_profile(&p),
+                profiles::Action::DeleteTemplate(i) => {
+                    if i < self.project.templates.len() {
+                        self.project.templates.remove(i);
+                        self.mark_dirty();
                     }
-                    if ui.gel(tr("Annuler", "Cancel")).clicked() {
-                        keep = false;
-                    }
-                });
-            });
-            // closing the window means "Cancel"
-            if keep && win_open {
-                self.template_name = Some(name);
+                }
+                profiles::Action::Status(m) => self.status = m,
             }
         }
 
-        // ---- Template manager
-        if self.templates_open {
-            let mut open = true;
-            let mut del = None;
-            OsWindow::new(tr("Modèles de table", "Table templates")).open(&mut open).show(ctx, |ui| {
-                if self.project.templates.is_empty() {
-                    ui.label(RichText::new(tr("Aucun modèle. Depuis un appareil : + Ajouter des lignes > Enregistrer cette table comme modèle.", "No template. From a device: + Add rows > Save this table as a template.")).color(grey()));
+        // ---- Enlarged curve
+        if let Some((id, key)) = self.trend_dlg.clone() {
+            let row = self.project.device(id).and_then(|d| d.table.iter().find(|c| history::Key::of(c) == key));
+            let (name, unit) = row.map(|c| (c.name.clone(), c.unit.clone())).unwrap_or_default();
+            let mut open = self.project.device(id).is_some();
+            let history = self.rt.get(&id).map(|r| &r.history);
+            if let Some(csv) = trend::window(ctx, &mut open, &name, &unit, history, &key, self.prefs.lang) {
+                if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("regbee-trend.csv").save_file() {
+                    self.status = match std::fs::write(&path, csv) {
+                        Ok(()) => format!("{} {}", tr("Courbe exportée :", "Trend exported:"), path.display()),
+                        Err(e) => format!("{} {e}", tr("Export impossible :", "Export failed:")),
+                    };
                 }
-                for (i, t) in self.project.templates.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} — {} {}", t.name, t.rows.len(), tr("ligne(s)", "row(s)")));
-                        if ui.gel_small("×").clicked() {
-                            del = Some(i);
-                        }
-                    });
-                }
-            });
-            if let Some(i) = del {
-                self.project.templates.remove(i);
-                self.dirty = true;
             }
-            self.templates_open = open;
+            if !open {
+                self.trend_dlg = None;
+            }
         }
 
         // ---- Frame decoder
@@ -2742,6 +3168,7 @@ impl App {
         if let Some(c) = &self.confirm {
             let (text, act): (String, u8) = match c {
                 Confirm::DeleteDevice(id) => (format!("{} {} {}", tr("Supprimer", "Delete"), quoted(self.project.device(*id).map(|d| d.name.clone()).unwrap_or_default()), tr("et sa table d'échange ?", "and its exchange table?")), 0),
+                Confirm::DeleteRows(_, rows) => (format!("{} {} {}", tr("Supprimer", "Delete"), rows.len(), tr("lignes de la table ?", "rows from the table?")), 2),
                 Confirm::NewProject => (tr("Vider la liste d'appareils ? (la sauvegarde automatique précédente est conservée dans projet.bak.json)", "Clear the device list? (the previous autosave is kept in projet.bak.json)").into(), 1),
             };
             let mut close = false;
@@ -2777,7 +3204,18 @@ impl App {
                         }
                         self.mark_dirty();
                     }
+                    (2, Some(Confirm::DeleteRows(id, rows))) => {
+                        if let Some(d) = self.project.device_mut(id) {
+                            let results = self.rt.get_mut(&id).map(|r| &mut r.results);
+                            select::remember(&mut self.undo, select::remove_rows(id, &mut d.table, results, &rows));
+                            self.sel.clear();
+                            self.raw_dlg = None;
+                            self.sync_live();
+                            self.mark_dirty();
+                        }
+                    }
                     _ => {
+                        self.undo.clear();
                         if let Some(p) = Project::autosave_path() {
                             let _ = std::fs::copy(&p, p.with_file_name("projet.bak.json"));
                         }
@@ -2907,6 +3345,9 @@ fn key_rows(ctx: &egui::Context, lang: Lang) -> Vec<(String, String)> {
         (shortcut_text(ctx, &SC_LIVE), t("Vue en direct : démarrer / arrêter", "Live view: start / stop")),
         (shortcut_text(ctx, &SC_SIDE), t("Afficher / masquer la liste des appareils", "Show / hide the device list")),
         (shortcut_text(ctx, &SC_KEYS), t("Raccourcis clavier", "Keyboard shortcuts")),
+            (ctx.format_shortcut(&KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::A)), t("Table : tout sélectionner", "Table: select all")),
+            (t("Suppr / Retour arrière", "Delete / Backspace").to_string(), t("Table : supprimer les lignes sélectionnées", "Table: delete the selected rows")),
+            (ctx.format_shortcut(&KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z)), t("Table : annuler la suppression", "Table: undo the deletion")),
         (shortcut_text(ctx, &SC_HELP), t("Documentation", "Documentation")),
         (quit, t("Quitter", "Quit")),
     ]

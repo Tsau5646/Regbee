@@ -88,16 +88,19 @@ pub struct Cols {
     pub scale: bool,
     pub unit: bool,
     pub raw: bool,
+    /// Curve of the values read
+    #[serde(default = "yes")]
+    pub trend: bool,
 }
 
 impl Default for Cols {
     fn default() -> Self {
-        Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false }
+        Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false, trend: true }
     }
 }
 
 impl Cols {
-    pub const ALL: Cols = Cols { zone: true, addr: true, fmt: true, scale: true, unit: true, raw: true };
+    pub const ALL: Cols = Cols { zone: true, addr: true, fmt: true, scale: true, unit: true, raw: true, trend: true };
 }
 
 fn yes() -> bool {
