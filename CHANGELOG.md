@@ -32,6 +32,7 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - Several rows can be selected: check boxes, click / Shift / Cmd on a row, or by zone, address range, name, group, value 0 or read error.
 - Delete the selection at once (Delete key); confirmation above 10 rows, and the deletion can be undone (Cmd / Ctrl+Z).
 - Deleting a row no longer clears the values read on the other rows.
+- The read-back after a write waits up to 1 s before reporting a difference: a PLC may confirm a write and apply it at its next cycle.
 - Sort by clicking a column title (display only; the saved order is unchanged).
 - "Group" shows one foldable band per group, rows without a group last.
 - The "Write" and "×" buttons of each row are gone: with writing enabled, writable values are underlined and clicked directly; rows are deleted through the selection.

@@ -6,6 +6,7 @@ use crate::prefs::{colon, tr};
 use crate::decode::{decode, encode, DataFormat};
 use crate::protocol::{Client, FC_WRITE_COIL, FC_WRITE_REG, FC_WRITE_REGS};
 use crate::verify::{run_check, Check};
+use std::time::{Duration, Instant};
 
 /// What will be sent, computed from the typed text.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,6 +161,23 @@ fn read_raw(client: &mut Client, c: &Check) -> Result<Vec<u16>, String> {
     if r.ok { Ok(r.raw) } else { Err(r.detail) }
 }
 
+/// How long a device is given to apply a confirmed write before the read-back counts as different.
+const SETTLE: Duration = Duration::from_millis(1000);
+
+/// Reads until the value matches or [`SETTLE`] is over: many PLCs confirm a write at once and
+/// apply it at their next cycle. Returns the last value and the milliseconds it took (0: at once).
+fn read_back(client: &mut Client, c: &Check, expected: &[u16]) -> Result<(Vec<u16>, u128), String> {
+    let start = Instant::now();
+    let mut r = read_raw(client, c)?;
+    let mut ms = 0;
+    while r != expected && start.elapsed() < SETTLE {
+        std::thread::sleep(Duration::from_millis(100));
+        r = read_raw(client, c)?;
+        ms = start.elapsed().as_millis();
+    }
+    Ok((r, ms))
+}
+
 /// Writes, then optionally reads back, or runs a reversible test: write, check, restore the old value.
 pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reversible: bool) -> Vec<Step> {
     let mut steps = vec![];
@@ -215,9 +233,10 @@ pub fn execute(client: &mut Client, c: &Check, p: &WritePlan, verify: bool, reve
         }
     }
     if verify || reversible {
-        match read_raw(client, c) {
-            Ok(r) if r == expected => step(tr("Relecture : identique à la valeur écrite.", "Read-back: identical to the value written.").into(), true),
-            Ok(r) => step(format!("{} {} {} {} {}", tr("Relecture :", "Read-back:"), hexw(&r), tr("au lieu de", "instead of"), hexw(&expected), tr("(l'appareil a peut-être modifié ou refusé la valeur).", "(the device may have changed or rejected the value).")), false),
+        match read_back(client, c, &expected) {
+            Ok((r, 0)) if r == expected => step(tr("Relecture : identique à la valeur écrite.", "Read-back: identical to the value written.").into(), true),
+            Ok((r, ms)) if r == expected => step(format!("{} {ms} ms.", tr("Relecture : identique à la valeur écrite, prise en compte après", "Read-back: identical to the value written, applied after")), true),
+            Ok((r, _)) => step(format!("{} {} {} {} {}", tr("Relecture :", "Read-back:"), hexw(&r), tr("au lieu de", "instead of"), hexw(&expected), tr("(l'appareil a peut-être modifié ou refusé la valeur).", "(the device may have changed or rejected the value).")), false),
             Err(e) => step(format!("{} {e}", tr("Relecture impossible :", "Read-back failed:")), false),
         }
     }
@@ -244,6 +263,40 @@ mod tests {
     use crate::decode::ByteOrder;
     use crate::protocol::{Error, Result, Transport};
     use std::collections::HashMap;
+
+    /// Coil device that applies a write only after `1` more reads, like a PLC at its next cycle.
+    struct Late(bool, bool, u32);
+    impl Transport for Late {
+        fn request(&mut self, _unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
+            match pdu[0] {
+                1 => {
+                    if self.2 == 0 {
+                        self.0 = self.1;
+                    }
+                    self.2 = self.2.saturating_sub(1);
+                    Ok(vec![1, 1, self.0 as u8])
+                }
+                5 => {
+                    self.1 = pdu[3] == 0xFF;
+                    Ok(pdu.to_vec())
+                }
+                _ => Err(Error::Exception(1)),
+            }
+        }
+    }
+
+    #[test]
+    fn read_back_waits_for_a_late_device() {
+        let c = check(DataFormat::U16, ByteOrder::Abcd, 1.0, 0.0, "coil");
+        let p = plan(&c, "1").unwrap();
+        let mut client = Client::new(Box::new(Late(false, false, 3)), 1);
+        let steps = execute(&mut client, &c, &p, true, false);
+        assert!(steps.iter().all(|s| s.ok), "{steps:?}");
+        // never applied: still reported as different
+        let mut client = Client::new(Box::new(Late(false, false, u32::MAX)), 1);
+        let steps = execute(&mut client, &c, &p, true, false);
+        assert!(!steps.last().unwrap().ok, "{steps:?}");
+    }
 
     struct Mock(HashMap<u16, u16>, Vec<Vec<u8>>);
     impl Transport for Mock {

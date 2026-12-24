@@ -2554,7 +2554,10 @@ impl App {
             if let Some(mut c) = dev.table.get(i).cloned() {
                 if let Some(n) = bit {
                     (c.bits, c.bit) = (true, Some(n as u8));
-                    c.name = format!("{} · bit {n}", c.name);
+                    // a coil is one bit already: no bit number to show
+                    if c.zone != "coil" {
+                        c.name = format!("{} · bit {n}", c.name);
+                    }
                 }
                 self.write_dlg = Some(WriteDlg { dev: id, check: Some(c), text: (on as u8).to_string(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: true });
             }
