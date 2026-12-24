@@ -1616,7 +1616,7 @@ impl App {
             if !on {
                 ui.label(RichText::new(format!("{} {}. {}", t("⚠ L'écriture est désactivée pour", "⚠ Writing is disabled for"), quoted(&dev.name), t("Écrire peut modifier le fonctionnement de l'équipement, voire arrêter un procédé : ne jamais utiliser sur un équipement en production.", "Writing can change how the equipment works, even stop a process: never use on production equipment."))).color(red));
                 ui.add_space(4.0);
-                ui.label(format!("{} {WRITE_WORD}. {}", t("Pour l'activer, tape le mot", "To enable it, type the word"), t("Ensuite un clic sur « Écrire » suffit pour écrire sur cet appareil, jusqu'à ce que tu désactives l'écriture (elle est aussi coupée à la fermeture du projet).", "After that, one click on “Write” is enough to write to this device, until you disable writing (it is also switched off when the project closes).")));
+                ui.label(format!("{} {WRITE_WORD}. {}", t("Pour l'activer, tape le mot", "To enable it, type the word"), t("Ensuite un clic sur une valeur (soulignée en rouge) suffit pour l'écrire sur cet appareil, avec confirmation, jusqu'à ce que tu désactives l'écriture (elle est aussi coupée à la fermeture du projet).", "After that, a click on a value (underlined in red) is enough to write it to this device, with confirmation, until you disable writing (it is also switched off when the project closes).")));
                 let gr = ui.add(egui::TextEdit::singleline(&mut dlg.gate).hint_text(WRITE_WORD).desired_width(200.0));
                 if dlg.gate.is_empty() {
                     gr.request_focus();
@@ -2553,9 +2553,6 @@ impl App {
                 }
                 self.write_dlg = Some(WriteDlg { dev: id, check: Some(c), text: (on as u8).to_string(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: true });
             }
-        }
-        if let Some(i) = tout.remove {
-            delete = Some([i].into());
         }
         if let Some(i) = tout.open_raw {
             self.raw_dlg = Some((id, i));

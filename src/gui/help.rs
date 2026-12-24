@@ -220,7 +220,7 @@ const SECTIONS: &[Sec] = &[
                 "Écriture activée : un clic sur un bit (ou sur la valeur d'une bobine) demande confirmation, puis l'écrit.",
                 "With writing enabled, a click on a bit (or on a coil's value) asks for confirmation, then writes it.",
             ),
-            B::Li("La colonne des boutons (☆, Écrire, ×) reste collée à droite, même quand le tableau défile.", "The buttons column (☆, Write, ×) stays glued to the right, even when the table scrolls."),
+            B::Li("L'étoile de comparaison (☆) reste collée à droite, même quand le tableau défile.", "The comparison star (☆) stays glued to the right, even when the table scrolls."),
             B::H("Trois modes d'affichage", "Three display modes"),
             B::Li("Simplifié : nom, adresse, format, valeur, unité, état.", "Simple: name, address, format, value, unit, status."),
             B::Li("Expert : toutes les colonnes (zone, coefficient, brut…).", "Expert: every column (zone, scale, raw…)."),
@@ -257,7 +257,7 @@ const SECTIONS: &[Sec] = &[
                 "L'écriture est désactivée par défaut, appareil par appareil. Seuls les Holding Registers (FC06 / FC16) et les Coils (FC05) peuvent être écrits ; les Input Registers et Discrete Inputs sont en lecture seule, et les formats texte / hexadécimal ne s'écrivent pas.",
                 "Writing is off by default, device by device. Only Holding Registers (FC06 / FC16) and Coils (FC05) can be written; Input Registers and Discrete Inputs are read-only, and text / hexadecimal formats cannot be written.",
             ),
-            B::Li("Clique sur « Écrire » sur une ligne, ou sur « Écriture » en haut de l'appareil.", "Click “Write” on a row, or the “Write” button at the top of the device."),
+            B::Li("Clique sur « Écriture » en haut de l'appareil pour l'activer. Les valeurs qui peuvent s'écrire sont alors soulignées en rouge : clique dessus.", "Click the “Write” button at the top of the device to enable it. The values that can be written are then underlined in red: click one."),
             B::Li(
                 "Si l'écriture n'est pas activée : tape le mot Regbee puis « Activer l'écriture pour cet appareil ». Un bandeau rouge rappelle qu'elle est active, avec un bouton pour la désactiver (aussi dans le menu Appareil).",
                 "If writing is not enabled: type the word Regbee then “Enable writing for this device”. A red banner reminds you it is on, with a button to turn it off (also in the Device menu).",
