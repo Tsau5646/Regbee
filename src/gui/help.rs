@@ -220,7 +220,6 @@ const SECTIONS: &[Sec] = &[
                 "Écriture activée : un clic sur un bit (ou sur la valeur d'une bobine) demande confirmation, puis l'écrit.",
                 "With writing enabled, a click on a bit (or on a coil's value) asks for confirmation, then writes it.",
             ),
-            B::Li("L'étoile de comparaison (☆) reste collée à droite, même quand le tableau défile.", "The comparison star (☆) stays glued to the right, even when the table scrolls."),
             B::H("Trois modes d'affichage", "Three display modes"),
             B::Li("Simplifié : nom, adresse, format, valeur, unité, état.", "Simple: name, address, format, value, unit, status."),
             B::Li("Expert : toutes les colonnes (zone, coefficient, brut…).", "Expert: every column (zone, scale, raw…)."),
@@ -237,12 +236,12 @@ const SECTIONS: &[Sec] = &[
         title: ("Comparer avant / après", "Comparing before / after"),
         blocks: &[
             B::P("Utile pour voir ce qui change quand on agit sur une machine.", "Useful to see what changes when you act on a machine."),
-            B::Li("Clique sur ☆ à gauche des boutons d'une ligne pour l'épingler (★). Tu peux épingler des lignes de plusieurs appareils (modes Expert / Personnalisé).", "Click ☆ next to a row's buttons to pin it (★). You can pin rows from several devices (Expert / Custom modes)."),
+            B::Li("Sélectionne des lignes dans la table (cases à cocher), puis « Comparer avant / après ». Tu peux ajouter des lignes de plusieurs appareils.", "Select rows in the table (check boxes), then “Compare before / after”. Rows of several devices can be added."),
             B::Li("Ouvre « Comparer » : « + Ajouter des lignes » permet de choisir des lignes dans une liste, par appareil.", "Open “Compare”: “+ Add rows” lets you pick rows from a list, per device."),
             B::Li("« Figer les valeurs » mémorise les valeurs actuelles. Agis sur la machine, puis « Lire maintenant les appareils concernés ».", "“Freeze the values” memorises the current values. Act on the machine, then “Read the devices involved now”."),
             B::Li("Les lignes qui ont changé sont surlignées en orange dans le tableau, avec « avant : X », et la fenêtre donne l'écart.", "Rows that changed are highlighted in orange in the table, with “before: X”, and the window gives the difference."),
-            B::Li("« Effacer le point figé » oublie les valeurs mémorisées ; « Vider la sélection » dépingle tout.", "“Clear the frozen point” forgets the memorised values; “Clear selection” unpins everything."),
-            B::Tip("Les lignes épinglées et le point figé ne sont gardés que pendant la session : ils ne sont pas enregistrés dans le projet.", "Pinned rows and the frozen point are kept for the session only: they are not saved in the project."),
+            B::Li("« Effacer le point figé » oublie les valeurs mémorisées ; « Vider la sélection » retire toutes les lignes de la comparaison.", "“Clear the frozen point” forgets the memorised values; “Clear selection” removes every row from the comparison."),
+            B::Tip("Les lignes à comparer et le point figé ne sont gardés que pendant la session : ils ne sont pas enregistrés dans le projet.", "The rows compared and the frozen point are kept for the session only: they are not saved in the project."),
         ],
     },
     Sec {

@@ -1266,7 +1266,7 @@ impl App {
         let n_changed = rows.iter().filter(|r| r.6).count();
         let info = match &self.snap {
             Some(s) => format!("{} {} UTC · {} {}", t("Valeurs figées à", "Values frozen at"), &report::utc_string(s.at)[11..], n_changed, t("ligne(s) ont changé", "row(s) changed")),
-            None => t("Aucun point figé : épingle des lignes (★ dans la table), puis « Figer ».", "No frozen point: pin some rows (★ in the table), then press “Freeze”.").to_string(),
+            None => t("Aucun point figé : sélectionne des lignes dans la table puis « Comparer avant / après », ensuite « Figer ».", "No frozen point: select rows in the table and use “Compare before / after”, then press “Freeze”.").to_string(),
         };
         OsWindow::new(t("Comparer avant / après", "Compare before / after")).open(&mut open).default_width(680.0).show(ctx, |ui| {
             ui.label(RichText::new(info).color(grey()));
@@ -1303,7 +1303,7 @@ impl App {
             });
             ui.separator();
             if rows.is_empty() {
-                ui.label(RichText::new(t("Rien à comparer. Utilise « + Ajouter des lignes » ou ☆ dans la table (modes Expert / Personnalisé).", "Nothing to compare. Use “+ Add rows” or ☆ in the table (Expert / Custom modes).")).color(grey()));
+                ui.label(RichText::new(t("Rien à comparer. Utilise « + Ajouter des lignes » ou sélectionne-les dans la table.", "Nothing to compare. Use “+ Add rows” or select them in the table.")).color(grey()));
             } else {
                 egui::Grid::new("cmp_grid").num_columns(5).striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
                     for h in [t("Appareil", "Device"), t("Ligne", "Row"), t("Avant", "Before"), t("Maintenant", "Now"), t("Écart", "Change")] {
@@ -2257,10 +2257,6 @@ impl App {
                 }
             }
             ui.separator();
-            let cmp_label = format!("{} ({})", self.t("Comparer", "Compare"), self.pins.len());
-            if ui.add(Gel::new(cmp_label).wait()).on_hover_text(self.t("Comparer des lignes avant / après, sur un ou plusieurs appareils", "Compare chosen rows, before / after, on one or several devices")).clicked() {
-                self.cmp_open = true;
-            }
             let w_on = self.write_on.contains(&id);
             let wlabel = if w_on { RichText::new(self.t("Écriture ACTIVE", "Write ACTIVE")).color(Color32::WHITE).strong() } else { RichText::new(self.t("Écriture", "Write")) };
             let mut wbtn = Gel::new(wlabel);
@@ -2434,6 +2430,16 @@ impl App {
                 if hidden > 0 && self.grouped {
                     ui.label(RichText::new(format!("({} {hidden} {})", tr("dont", "including"), tr("dans des groupes pliés", "in folded groups"))).color(orange()));
                 }
+                if ui.gel(tr("Comparer avant / après", "Compare before / after")).clicked() {
+                    // added to the rows already there: other devices can be compared together
+                    for c in self.sel.rows.iter().filter_map(|&i| dev.table.get(i)) {
+                        let key = pin_key(id, c);
+                        if !self.pins.contains(&key) {
+                            self.pins.push(key);
+                        }
+                    }
+                    self.cmp_open = true;
+                }
                 if ui.add(Gel::new(tr("Supprimer la sélection", "Delete selection")).stop()).clicked() {
                     delete = Some(self.sel.rows.clone());
                 }
@@ -2481,7 +2487,6 @@ impl App {
                 }
             }
         });
-        let pinned: Vec<bool> = dev.table.iter().map(|c| self.pins.contains(&pin_key(id, c))).collect();
         let mut changed: HashMap<usize, String> = HashMap::new();
         if let Some(snap) = &self.snap {
             for (i, c) in dev.table.iter().enumerate() {
@@ -2512,7 +2517,7 @@ impl App {
             self.lines = (key, view::lines(&dev.table, res, &dev.groups, self.sort, grouped, &folded));
         }
         let lines = self.lines.1.clone();
-        let opts = table::TableOpts { lines: &lines, sort: self.sort, lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, pinned: &pinned, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history), selected: &self.sel.rows };
+        let opts = table::TableOpts { lines: &lines, sort: self.sort, lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history), selected: &self.sel.rows };
         if dev.table.is_empty() {
             ui.add_space(20.0);
             ui.label(RichText::new(self.t("Table vide. Utilise « + Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “+ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
@@ -2565,17 +2570,6 @@ impl App {
         }
         if let Some(c) = tout.open_trend.and_then(|i| dev.table.get(i)) {
             self.trend_dlg = Some((id, history::Key::of(c)));
-        }
-        if let Some(i) = tout.toggle_pin {
-            if let Some(c) = dev.table.get(i) {
-                let key = pin_key(id, c);
-                match self.pins.iter().position(|k| *k == key) {
-                    Some(p) => {
-                        self.pins.remove(p);
-                    }
-                    None => self.pins.push(key),
-                }
-            }
         }
         if let Some((from, to)) = tout.moved {
             // the dropped row takes the place and group of the target row; results move with it

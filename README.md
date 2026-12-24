@@ -102,7 +102,7 @@ Then, in the Regbee window: **+ Add**, Modbus TCP, `127.0.0.1`, port `5020`. (Wh
 | Scan of a device's table, with float suggestions | **+ Add rows** › Scan the device table |
 | Formats: 8–64-bit integers, float32/64, ASCII, hex; 4 byte orders (`ABCD` `CDAB` `BADC` `DCBA`); scale / offset | Type, Size, Order, Scale columns |
 | Coloured groups, drag-and-drop rows, Simple / Expert / Custom modes | **Groups** menu, ⠿ handle, mode bar |
-| Before / after comparison | ☆ then **Compare** |
+| Before / after comparison | select rows, then **Compare before / after** |
 | Protected writing (unlock word “Regbee”) | **Write** |
 | Frame log | `⌘J` |
 | CSV / JSON / text report, timestamped (UTC) | `⌘E` |

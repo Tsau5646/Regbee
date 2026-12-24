@@ -102,7 +102,7 @@ Puis, dans la fenêtre de Regbee : **+ Ajouter**, Modbus TCP, `127.0.0.1`, port 
 | Scan de la table d'un appareil, avec suggestion de flottants | **+ Ajouter des lignes** › Scanner la table de l'appareil |
 | Formats : entiers 8–64 bits, float32/64, ASCII, hex ; 4 ordres d'octets (`ABCD` `CDAB` `BADC` `DCBA`) ; coefficient / décalage | colonnes Type, Taille, Ordre, Coef. |
 | Groupes colorés, lignes déplaçables, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, barre de mode |
-| Comparaison avant / après | ☆ puis **Comparer** |
+| Comparaison avant / après | sélectionne des lignes, puis **Comparer avant / après** |
 | Écriture protégée (mot de déverrouillage « Regbee ») | **Écriture** |
 | Journal des trames | `⌘J` |
 | Rapport CSV / JSON / texte, horodaté (UTC) | `⌘E` |

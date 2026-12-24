@@ -35,6 +35,7 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - Sort by clicking a column title (display only; the saved order is unchanged).
 - "Group" shows one foldable band per group, rows without a group last.
 - The "Write" and "×" buttons of each row are gone: with writing enabled, writable values are underlined and clicked directly; rows are deleted through the selection.
+- The comparison stars and the "Compare" button are gone too: select rows, then "Compare before / after" (also in the Tools menu).
 - With writing enabled, clicking a bit of a word, a single-bit value or a coil asks for confirmation and writes it.
 
 ### Fix

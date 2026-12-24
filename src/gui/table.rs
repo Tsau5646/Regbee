@@ -1,5 +1,4 @@
-//! Exchange table of a device: resizable columns, rows tinted by group, fixed actions column on
-//! the right.
+//! Exchange table of a device: resizable columns, rows tinted by group.
 
 use crate::aqua::AquaUi;
 use crate::view::{Line, SortBy};
@@ -26,8 +25,6 @@ fn grey() -> Color32 {
 }
 pub const ROW_H: f32 = 28.0;
 const HEAD_H: f32 = 26.0;
-/// Width of the fixed column that holds the comparison star.
-const ACT_W: f32 = 56.0;
 
 /// Colours offered for new groups.
 pub const GROUP_COLORS: [[u8; 3]; 8] = [
@@ -319,8 +316,6 @@ pub struct TableOpts<'a> {
     pub results: &'a [CheckResult],
     pub cols: Cols,
     pub mode: UiMode,
-    /// Row pinned for the comparison (one entry per row).
-    pub pinned: &'a [bool],
     /// Rows whose value changed since the frozen point: row → previous value.
     pub changed: &'a std::collections::HashMap<usize, String>,
     /// Is writing enabled for this device? (colours the write button)
@@ -334,8 +329,6 @@ pub struct TableOpts<'a> {
 }
 
 pub struct TableOut {
-    /// Row whose star was clicked.
-    pub toggle_pin: Option<usize>,
     /// Row whose write button was clicked.
     pub write_row: Option<usize>,
     /// (moved row, target row) after a drag and drop
@@ -363,7 +356,7 @@ pub struct TableOut {
 /// Draws the table. Edits are made directly in `dev`.
 pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut {
     let lang = o.lang;
-    let mut out = TableOut { toggle_pin: None, write_row: None, moved: None, open_raw: None, open_trend: None, check: None, click: None, check_all: None, sort_by: None, fold: None, check_group: None, set_bit: None };
+    let mut out = TableOut { write_row: None, moved: None, open_raw: None, open_trend: None, check: None, click: None, check_all: None, sort_by: None, fold: None, check_group: None, set_bit: None };
     let base = dev.conn.address_base.min(1);
     let dev_id = dev.id;
     let cols = column_list(&o.cols, o.mode);
@@ -375,15 +368,9 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
     let mut full = ui.available_rect_before_wrap();
     // the content above may be wider than the window: stay in the visible area
     full = full.intersect(ui.clip_rect());
-    // no star in the simple mode: the table takes the whole width
-    let act_w = if o.mode == UiMode::Simple { 0.0 } else { ACT_W };
-    let split = (full.max.x - act_w).max(full.min.x + 100.0);
     // content inside the one-pixel frame: the horizontal scroll bar stays inside
     let inner = full.shrink(1.0);
-    let left = Rect::from_min_max(inner.min, pos2(split, inner.max.y));
-    let right = Rect::from_min_max(pos2(split, inner.min.y), inner.max);
-    let mut lui = ui.new_child(UiBuilder::new().max_rect(left));
-    let mut rui = ui.new_child(UiBuilder::new().max_rect(right));
+    let mut lui = ui.new_child(UiBuilder::new().max_rect(inner));
     ui.advance_cursor_after_rect(full);
 
     // list look: list background, gradient header, striped rows
@@ -397,14 +384,8 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
     // the frame is painted over the content, at the end
     let frame = full;
 
-    // line before the actions column (its background is the list's)
-    if act_w > 0.0 {
-        ui.painter().vline(right.min.x, right.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
-    }
-
     let n = dev.table.len();
     let groups: Vec<Group> = dev.groups.clone();
-    let mut offset_y = 0.0;
 
     egui::ScrollArea::horizontal().auto_shrink([false, false]).show(&mut lui, |ui| {
         let painter = ui.painter().clone();
@@ -425,7 +406,7 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                 Column::initial(if *c == Col::Value && strips { 225.0 } else { c.width() }).at_least(36.0).resizable(true).clip(true)
             });
         }
-        let res = tb
+        tb
             .header(HEAD_H, |mut h| {
                 for c in &cols {
                     h.col(|ui| {
@@ -705,53 +686,9 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
                     }
                 });
             });
-        offset_y = res.state.clamped_offset().y;
     });
 
-    if act_w > 0.0 {
-        // Actions column: same row height, vertical offset copied from the table on the left.
-        rui.scope(|ui| {
-            TableBuilder::new(ui)
-                .id_salt(("regbee-actions", dev_id))
-                .striped(true)
-                .auto_shrink([false, false])
-                .vertical_scroll_offset(offset_y)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .cell_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight))
-                .column(Column::exact(act_w - 2.0))
-                .header(HEAD_H, |mut h| {
-                    h.col(|ui| {
-                        ui.label(RichText::new("☆").color(grey())).on_hover_text(lang.pick("Comparer (colonne fixe)", "Compare (fixed column)"));
-                    });
-                })
-                .body(|body| {
-                    body.rows(ROW_H, o.lines.len(), |mut row| {
-                        let i = match &o.lines[row.index()] {
-                            Line::Row(i) => *i,
-                            Line::Header { group, .. } => {
-                                let color = groups.iter().find(|g| &g.name == group).map(|g| Color32::from_rgb(g.color[0], g.color[1], g.color[2]));
-                                row.col(|ui| paint_row_tint(ui, false, false, color.or(Some(grey())), false));
-                                return;
-                            }
-                        };
-                        // same tint as the rest of the row (group, changed value)
-                        let tint = group_color_fn(&groups, &dev.table[i]);
-                        let changed = o.changed.contains_key(&i);
-                        let selected = o.selected.contains(&i);
-                        row.col(|ui| {
-                            paint_row_tint(ui, changed, selected, tint, false);
-                            let on = o.pinned.get(i).copied().unwrap_or(false);
-                            let tip = if on { lang.pick("Retirer de la comparaison", "Remove from the comparison") } else { lang.pick("Ajouter à la comparaison (avec d'autres lignes, même d'autres appareils)", "Add to the comparison (with other rows, even from other devices)") };
-                            let star = if on { RichText::new("★").color(orange()) } else { RichText::new("☆").color(grey()) };
-                            if ui.gel_small(star).on_hover_text(tip).clicked() {
-                                out.toggle_pin = Some(i);
-                            }
-                        });
-                    });
-                });
-        });
-    }
-    // frame over the content: nothing spills over the border
+        // frame over the content: nothing spills over the border
     ui.painter().rect_stroke(frame, 0.0, egui::Stroke::new(1.0, pal.frame), egui::StrokeKind::Inside);
     out
 }
