@@ -12,7 +12,6 @@ use regbee::scan::*;
 use regbee::transport::{Framing, ParityArg};
 use regbee::verify::Check;
 use regbee::decode::{ByteOrder, DataFormat};
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -163,8 +162,7 @@ pub enum Action {
 
 /// What the window needs to know from the app.
 pub struct Env<'a> {
-    pub ports: &'a [String],
-    pub labels: &'a HashMap<String, String>,
+    pub ports: &'a SerialPorts,
     pub exists: &'a dyn Fn(&Conn) -> bool,
 }
 
@@ -281,7 +279,7 @@ impl FinderState {
         self.added = 0;
         // keep the devices ticked in a previous scan that were not added yet
         self.hits.retain(|h| h.selected && !h.exists);
-        let labels = env.labels.clone();
+        let labels = env.ports.labels.clone();
         let ctx = ctx.clone();
         let serial = self.serial;
         let (port, bauds, parities, stops, units) = (self.port.clone(), self.sel_bauds(), self.sel_parities(), self.sel_stops(), self.units.clone());
@@ -475,13 +473,13 @@ fn zone_map(ui: &mut Ui, m: &ZoneMap) {
 
 pub fn window(ctx: &egui::Context, open: &mut bool, st: &mut FinderState, env: &Env) -> Action {
     st.poll(env);
-    // useful ports first: named adapters, without Bluetooth / consoles / the Mac's tty duplicates
+    // adapters only, unless all ports are asked for
     let ports: Vec<String> = {
-        let mut v: Vec<String> = env.ports.iter().filter(|p| st.all_ports || !is_noise_port(p, env.ports)).cloned().collect();
-        v.sort_by_key(|p| !env.labels.contains_key(p));
+        let mut v = if st.all_ports { env.ports.names.clone() } else { useful_ports(env.ports) };
+        v.sort_by_key(|p| !env.ports.labels.contains_key(p));
         v
     };
-    if !ports.contains(&st.port) {
+    if !st.running() && !ports.contains(&st.port) {
         st.port = ports.first().cloned().unwrap_or_default();
     }
     let mut action = Action::None;
@@ -586,11 +584,11 @@ fn left(ui: &mut Ui, st: &mut FinderState, env: &Env, ports: &[String]) -> Optio
             if st.serial {
                 field_label(ui, tr("Port série", "Serial port"));
                 ui.horizontal(|ui| {
-                    let name = |q: &str| env.labels.get(q).cloned().unwrap_or_else(|| q.to_string());
+                    let name = |q: &str| env.ports.labels.get(q).cloned().unwrap_or_else(|| q.to_string());
                     let shown = if st.port.is_empty() { tr("aucun port détecté", "no port detected").to_string() } else { name(&st.port) };
                     egui::ComboBox::from_id_salt("finder_port").width(ui.available_width() - 40.0).selected_text(shown).show_ui(ui, |ui| {
                         for q in ports {
-                            let text = match env.labels.get(q) {
+                            let text = match env.ports.labels.get(q) {
                                 Some(n) => format!("{n}   {q}"),
                                 None => q.clone(),
                             };
@@ -602,19 +600,19 @@ fn left(ui: &mut Ui, st: &mut FinderState, env: &Env, ports: &[String]) -> Optio
                     }
                 });
                 ui.horizontal(|ui| {
-                    if !st.port.is_empty() && env.labels.contains_key(&st.port) {
+                    if !st.port.is_empty() && env.ports.labels.contains_key(&st.port) {
                         ui.label(RichText::new(&st.port).small().monospace().color(p.mute));
                     }
-                    let hidden = env.ports.len() - env.ports.iter().filter(|q| !is_noise_port(q, env.ports)).count();
+                    let hidden = env.ports.names.len() - useful_ports(env.ports).len();
                     if hidden > 0 || st.all_ports {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.gel_check(&mut st.all_ports, RichText::new(format!("{} ({hidden} {})", tr("tous les ports", "all ports"), tr("masqués", "hidden"))).small())
-                                .on_hover_text(tr("Bluetooth, consoles de débogage et doublons /dev/tty.* (sur Mac, on ouvre /dev/cu.*) sont masqués.", "Bluetooth, debug consoles and /dev/tty.* duplicates (on a Mac, /dev/cu.* is the one to open) are hidden."));
+                                .on_hover_text(tr("Bluetooth, ports internes, consoles de débogage et doublons /dev/tty.* (sur Mac, on ouvre /dev/cu.*) sont masqués.", "Bluetooth, internal ports, debug consoles and /dev/tty.* duplicates (on a Mac, /dev/cu.* is the one to open) are hidden."));
                         });
                     }
                 });
                 if ports.is_empty() {
-                    ui.label(RichText::new(tr("Aucun port série détecté : branche l'adaptateur (pilote installé), puis ↻.", "No serial port detected: plug in the adapter (driver installed), then ↻.")).color(p.bad));
+                    ui.label(RichText::new(tr("Aucun port série détecté : branche l'adaptateur (pilote installé), il apparaîtra tout seul.", "No serial port detected: plug in the adapter (driver installed), it will show up by itself.")).color(p.bad));
                 }
                 field_label(ui, tr("Vitesses à essayer", "Speeds to try"));
                 ui.horizontal_wrapped(|ui| {
@@ -869,7 +867,7 @@ fn hit_card(ui: &mut Ui, h: &mut Hit, env: &Env) {
         });
         // where it answers
         let mut where_ = h.conn.label();
-        if let Some(n) = env.labels.get(&h.conn.serial).filter(|_| !h.conn.serial.is_empty()) {
+        if let Some(n) = env.ports.labels.get(&h.conn.serial).filter(|_| !h.conn.serial.is_empty()) {
             where_ = where_.replacen(&h.conn.serial, n, 1);
         }
         ui.label(RichText::new(where_).small().color(p.mute));

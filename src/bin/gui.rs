@@ -265,6 +265,8 @@ fn wiz_test(conn: &Conn, ports: &[String], pname: &str) -> Vec<WizTest> {
 
 enum Msg {
     WizTested(Vec<WizTest>),
+    /// An adapter was plugged in or removed.
+    Ports(SerialPorts),
     Ping(u64, Result<f64, String>),
     Live(u64, Result<LiveData, String>),
     Peek(Peek),
@@ -578,8 +580,10 @@ struct App {
     // windows
     scan_open: bool,
     finder: finder::FinderState,
-    serial_ports: Vec<String>,
-    port_labels: std::collections::HashMap<String, String>,
+    /// Kept up to date by `watch_ports`.
+    ports: SerialPorts,
+    /// Port chosen by the wizard itself (not typed by the user).
+    wiz_port: String,
     add_open: bool,
     wiz_step: u8,
     wiz_tests: Option<Vec<WizTest>>,
@@ -645,7 +649,6 @@ impl App {
     fn new(start_host: Option<String>, prefs: Prefs) -> Self {
         regbee::prefs::set_lang(prefs.lang);
         let (tx, rx) = channel();
-        let ports = list_serial_ports();
         let (project, note) = match Project::autosave_path() {
             Some(p) if p.exists() => match Project::load(&p) {
                 Ok(pr) => (pr, tr("Dernier projet rechargé.", "Last project reloaded.").to_string()),
@@ -663,7 +666,9 @@ impl App {
                 _ => add_conn.host = a,
             }
         }
-        add_conn.serial = ports.first().cloned().unwrap_or_default();
+        let ports = detect_serial_ports().unwrap_or_default();
+        add_conn.serial = useful_ports(&ports).first().cloned().unwrap_or_default();
+        let wiz_port = add_conn.serial.clone();
         let selected = project.devices.first().map(|d| d.id);
         Self {
             #[cfg(target_os = "macos")]
@@ -692,8 +697,8 @@ impl App {
             lines: (0, vec![]),
             scan_open: false,
             finder: finder::FinderState::default(),
-            serial_ports: ports,
-            port_labels: serial_port_labels(),
+            ports,
+            wiz_port,
             add_open: false,
             wiz_step: 1,
             wiz_tests: None,
@@ -830,6 +835,30 @@ impl App {
         }
     }
 
+    /// New list of serial ports: says what changed, and forgets the status of the devices behind them.
+    fn set_ports(&mut self, new: SerialPorts) {
+        let old = std::mem::replace(&mut self.ports, new);
+        let diff = |a: &SerialPorts, b: &SerialPorts| useful_ports(a).into_iter().find(|p| !b.names.contains(p)).map(|p| a.labels.get(&p).cloned().unwrap_or(p));
+        if let Some(n) = diff(&self.ports, &old) {
+            self.status = format!("{} {n}", tr("Adaptateur branché :", "Adapter plugged in:"));
+        } else if let Some(n) = diff(&old, &self.ports) {
+            self.status = format!("{} {n}", tr("Adaptateur débranché :", "Adapter unplugged:"));
+        }
+        for d in self.project.devices.iter().filter(|d| d.conn.link == Link::Serial) {
+            let has = |p: &SerialPorts| p.names.contains(&d.conn.serial);
+            // neither the failures without the adapter nor the success with it still hold
+            let stale = match (has(&old), has(&self.ports)) {
+                (false, true) => Status::Offline,
+                (true, false) => Status::Online,
+                _ => continue,
+            };
+            if let Some(rt) = self.rt.get_mut(&d.id).filter(|rt| rt.status == Some(stale)) {
+                rt.status = None;
+                rt.error = None;
+            }
+        }
+    }
+
     fn status_of(&self, id: u64) -> Status {
         self.rt.get(&id).and_then(|r| r.status).unwrap_or_else(|| if self.project.device(id).map(|d| d.from_scan).unwrap_or(false) { Status::Detected } else { Status::Unknown })
     }
@@ -878,6 +907,7 @@ impl App {
                     }
                     self.journal.push_back(JEntry { dev, ex });
                 }
+                Msg::Ports(p) => self.set_ports(p),
                 Msg::WizTested(v) => {
                     self.wiz_busy = false;
                     self.wiz_tests = Some(v);
@@ -2119,7 +2149,7 @@ impl App {
                         });
                     });
                     // serial: adapter name (e.g. "FTDI USB-RS485 (USB)") rather than /dev/cu.usbserial-…
-                    let usb = (d.conn.link == Link::Serial).then(|| self.port_labels.get(&d.conn.serial)).flatten();
+                    let usb = (d.conn.link == Link::Serial).then(|| self.ports.labels.get(&d.conn.serial)).flatten();
                     let link = usb.map(|n| d.conn.label().replacen(&d.conn.serial, n, 1)).unwrap_or_else(|| d.conn.label());
                     ui.horizontal(|ui| {
                         ui.spacing_mut().interact_size.y = 14.0;
@@ -2317,7 +2347,7 @@ impl App {
         // Link in one line; a click opens the details beside the table
         {
             let pal = style::pal();
-            let checks = dev.conn.check(&self.serial_ports);
+            let checks = dev.conn.check(&self.ports.names);
             let (bad, warn) = (checks.iter().filter(|c| c.level == Level::Bad).count(), checks.iter().filter(|c| c.level == Level::Warn).count());
             let on = self.side == Some(Side::Link);
             let slot = ui.painter().add(egui::Shape::Noop);
@@ -2797,14 +2827,14 @@ impl App {
         let st = self.status_of(id);
         match d.conn.link {
             Link::Serial => {
-                if !self.serial_ports.iter().any(|p| *p == d.conn.serial) && st == Status::Offline {
+                if !self.ports.names.contains(&d.conn.serial) && st != Status::Online {
                     (format!("{} {} {}", tr("Port", "Port"), d.conn.serial, tr("introuvable : adaptateur non branché ?", "not found: adapter unplugged?")), red())
                 } else if st == Status::Offline {
                     (tr("Port série ouvert, mais l'appareil ne répond pas", "Serial port open, but the device does not answer").to_string(), orange())
                 } else if st == Status::Online {
-                    (format!("{} {} · {} {}", tr("Port série ouvert :", "Serial port open:"), self.port_labels.get(&d.conn.serial).cloned().unwrap_or_else(|| d.conn.serial.clone()), d.conn.baud, d.conn.byte_format()), green())
+                    (format!("{} {} · {} {}", tr("Port série ouvert :", "Serial port open:"), self.ports.labels.get(&d.conn.serial).cloned().unwrap_or_else(|| d.conn.serial.clone()), d.conn.baud, d.conn.byte_format()), green())
                 } else {
-                    (format!("{} {} · {}", tr("Port série", "Serial port"), self.port_labels.get(&d.conn.serial).cloned().unwrap_or_else(|| d.conn.serial.clone()), tr("pas encore vérifié", "not checked yet")), grey())
+                    (format!("{} {} · {}", tr("Port série", "Serial port"), self.ports.labels.get(&d.conn.serial).cloned().unwrap_or_else(|| d.conn.serial.clone()), tr("pas encore vérifié", "not checked yet")), grey())
                 }
             }
             _ => {
@@ -2822,7 +2852,7 @@ impl App {
     /// Returns `true` if the user asks to reset the counters.
     fn config_panel(&self, ui: &mut egui::Ui, conn: &mut Conn, id: u64, edit: &mut bool) -> bool {
         let mut reset = false;
-        let checks = conn.check(&self.serial_ports);
+        let checks = conn.check(&self.ports.names);
         let (bad, warn) = (checks.iter().filter(|c| c.level == Level::Bad).count(), checks.iter().filter(|c| c.level == Level::Warn).count());
         let rt = self.rt.get(&id);
         let st = self.status_of(id);
@@ -2847,7 +2877,7 @@ impl App {
                 });
             });
             if *edit {
-                conn_form(ui, conn, &self.serial_ports, &self.port_labels, id);
+                conn_form(ui, conn, &self.ports, id);
             } else {
                 let w = (ui.available_width() - 150.0).max(120.0);
                 egui::Grid::new(("cfg", id)).num_columns(3).min_col_width(16.0).spacing([8.0, 3.0]).show(ui, |ui| {
@@ -2858,7 +2888,7 @@ impl App {
                             Level::Warn => ("!", orange()),
                             Level::Bad => ("✘", red()),
                         };
-                        let port_name = if conn.link == Link::Serial && c.label == tr("Port série", "Serial port") { self.port_labels.get(&c.value).cloned() } else { None };
+                        let port_name = if conn.link == Link::Serial && c.label == tr("Port série", "Serial port") { self.ports.labels.get(&c.value).cloned() } else { None };
                         let (value, note) = match &port_name {
                             Some(n) => (n.clone(), format!("{} · {}", c.value, c.note)),
                             None => (c.value.clone(), c.note.clone()),
@@ -2986,8 +3016,7 @@ impl App {
         let mut run_test = false;
         let mut add_now = false;
         let mut refresh = false;
-        let ports = self.serial_ports.clone();
-        let labels = self.port_labels.clone();
+        let ports = self.ports.clone();
         let tests = self.wiz_tests.clone();
         let busy = self.wiz_busy;
         let titles = [tr("1 · Liaison", "1 · Link"), tr("2 · Réglages", "2 · Settings"), tr("3 · Test", "3 · Test")];
@@ -3029,7 +3058,7 @@ impl App {
                         if resp.clicked() {
                             conn.link = *l;
                             if *l == Link::Serial && conn.serial.is_empty() {
-                                conn.serial = ports.first().cloned().unwrap_or_default();
+                                conn.serial = useful_ports(&ports).first().cloned().unwrap_or_default();
                             }
                         }
                         ui.add_space(2.0);
@@ -3045,7 +3074,7 @@ impl App {
                     ui.add_space(4.0);
                     egui::Frame::new().fill(pal.surface).stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(12).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        conn_form(ui, &mut conn, &ports, &labels, 0);
+                        conn_form(ui, &mut conn, &ports, 0);
                         if conn.link == Link::Serial {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -3151,19 +3180,20 @@ impl App {
             open = false;
         }
         if refresh {
-            self.serial_ports = list_serial_ports();
-            self.port_labels = serial_port_labels();
-            if conn.serial.is_empty() || !self.serial_ports.contains(&conn.serial) {
-                if let Some(p) = self.serial_ports.first() {
-                    conn.serial = p.clone();
-                }
+            self.set_ports(detect_serial_ports().unwrap_or_default());
+        }
+        // the port follows the adapter plugged in, unless the user chose or typed one
+        if conn.link == Link::Serial && !self.wiz_busy && self.wiz_tests.is_none() && (conn.serial.is_empty() || conn.serial == self.wiz_port) {
+            if let Some(p) = useful_ports(&self.ports).into_iter().next() {
+                conn.serial = p.clone();
+                self.wiz_port = p;
             }
         }
         if run_test {
             self.wiz_busy = true;
             self.wiz_tests = None;
-            let (tx, ctx2, c2, ports2) = (self.tx.clone(), ctx.clone(), conn.clone(), self.serial_ports.clone());
-            let pn = self.port_labels.get(&conn.serial).cloned().unwrap_or_else(|| conn.serial.clone());
+            let (tx, ctx2, c2, ports2) = (self.tx.clone(), ctx.clone(), conn.clone(), self.ports.names.clone());
+            let pn = self.ports.labels.get(&conn.serial).cloned().unwrap_or_else(|| conn.serial.clone());
             std::thread::spawn(move || {
                 let _ = tx.send(Msg::WizTested(wiz_test(&c2, &ports2, &pn)));
                 ctx2.request_repaint();
@@ -3203,13 +3233,12 @@ impl App {
             let mut open = true;
             let devices: Vec<Conn> = self.project.devices.iter().map(|d| d.conn.clone()).collect();
             let exists = |c: &Conn| devices.iter().any(|d| d.same_target(c));
-            let env = finder::Env { ports: &self.serial_ports, labels: &self.port_labels, exists: &exists };
+            let env = finder::Env { ports: &self.ports, exists: &exists };
             let action = finder::window(ctx, &mut open, &mut self.finder, &env);
             match action {
                 finder::Action::None => {}
                 finder::Action::RefreshPorts => {
-                    self.serial_ports = list_serial_ports();
-                    self.port_labels = serial_port_labels();
+                    self.set_ports(detect_serial_ports().unwrap_or_default());
                 }
                 finder::Action::Add(list) => {
                     let (mut n_dev, mut n_rows) = (0, 0);
@@ -3504,13 +3533,28 @@ fn mode_buttons(ui: &mut egui::Ui, mode: &mut UiMode, lang: Lang) -> bool {
     aqua::segments(ui, mode, &options)
 }
 
+/// Watches the serial ports, so that an adapter plugged in at any time shows up by itself.
+/// Listing the ports does not open them: a reading in progress is not disturbed.
+fn watch_ports(mut known: SerialPorts, tx: Sender<Msg>, ctx: egui::Context) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(1500));
+        let Some(now) = detect_serial_ports().filter(|n| *n != known) else { continue };
+        known = now.clone();
+        if tx.send(Msg::Ports(now)).is_err() {
+            return;
+        }
+        ctx.request_repaint();
+    });
+}
+
 /// "12 s ago", in the UI language.
 fn ago(secs: u64) -> String {
     tr("il y a {} s", "{} s ago").replace("{}", &secs.to_string())
 }
 
 /// Link settings form: one row per setting (status icon, label, field and note).
-fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std::collections::HashMap<String, String>, id: u64) {
+fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, detected_ports: &SerialPorts, id: u64) {
+    let (ports, labels) = (&detected_ports.names, &detected_ports.labels);
     let pal = style::pal();
     let serial = conn.link == Link::Serial;
     let checks = conn.check(ports);
@@ -3564,17 +3608,29 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
             let pname = |p: &str| labels.get(p).cloned().unwrap_or_else(|| p.to_string());
             let detected = ports.iter().any(|p| *p == conn.serial);
             let port_note = if detected && !conn.serial.is_empty() { Some(format!("{} · {}", conn.serial, tr("détecté sur cet ordinateur", "detected on this computer"))) } else { None };
+            let all_id = egui::Id::unique("all_serial_ports");
+            let mut all = ui.data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
+            let useful = useful_ports(detected_ports);
+            let hidden = ports.len() - useful.len();
+            let offered = if all { ports.clone() } else { useful };
             row(ui, i_a, tr("Port série", "Serial port"), &mut |ui| {
                 let shown = if conn.serial.is_empty() { "—".to_string() } else { pname(&conn.serial) };
                 egui::ComboBox::from_id_salt(("f_port", id)).width(w).selected_text(shown).show_ui(ui, |ui| {
-                    for p in ports {
-                        ui.choice_value(&mut conn.serial, p.clone(), pname(p));
+                    for p in &offered {
+                        ui.choice_value(&mut conn.serial, p.clone(), if labels.contains_key(p) { format!("{}   {p}", pname(p)) } else { p.clone() });
+                    }
+                    if offered.is_empty() {
+                        ui.label(RichText::new(tr("Branche l'adaptateur : il apparaîtra ici.", "Plug in the adapter: it will show up here.")).color(grey()));
                     }
                 });
+                if hidden > 0 {
+                    ui.gel_check(&mut all, RichText::new(format!("{} ({hidden} {})", tr("tous les ports", "all ports"), tr("masqués", "hidden"))).small()).on_hover_text(tr("Bluetooth, ports internes et doublons /dev/tty.* sont masqués.", "Bluetooth, internal ports and /dev/tty.* duplicates are hidden."));
+                }
                 if !detected {
                     ui.add(egui::TextEdit::singleline(&mut conn.serial).align(egui::Align2::LEFT_CENTER).desired_width(w - 8.0).hint_text("COM3, /dev/ttyUSB0…"));
                 }
             }, port_note);
+            ui.data_mut(|d| d.insert_temp(all_id, all));
             row(ui, i_b, tr("Vitesse", "Speed"), &mut |ui| {
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt(("f_baud", id)).width(w - 66.0).selected_text(format!("{} baud", conn.baud)).show_ui(ui, |ui| {
@@ -3925,6 +3981,7 @@ fn main() -> eframe::Result<()> {
             style::install(&cc.egui_ctx);
             let mut app = App::new(start_host, prefs);
             app.apply_theme(&cc.egui_ctx);
+            watch_ports(app.ports.clone(), app.tx.clone(), cc.egui_ctx.clone());
             Ok(Box::new(app))
         }),
     )

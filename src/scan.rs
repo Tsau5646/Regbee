@@ -217,24 +217,35 @@ pub fn list_serial_ports() -> Vec<String> {
     v
 }
 
-/// Readable name of each serial port (USB product, e.g. "Moxa UPort 1150 (USB)"), when the OS gives one.
-pub fn serial_port_labels() -> std::collections::HashMap<String, String> {
-    let mut m = std::collections::HashMap::new();
-    for i in serialport::available_ports().unwrap_or_default() {
-        if let serialport::SerialPortType::UsbPort(u) = i.port_type {
-            let name = match (u.manufacturer.as_deref().map(str::trim).filter(|x| !x.is_empty()), u.product.as_deref().map(str::trim).filter(|x| !x.is_empty())) {
-                (Some(mf), Some(pr)) if pr.to_lowercase().contains(&mf.to_lowercase()) => Some(pr.to_string()),
-                (Some(mf), Some(pr)) => Some(format!("{mf} {pr}")),
-                (None, Some(pr)) => Some(pr.to_string()),
-                (Some(mf), None) => Some(mf.to_string()),
-                _ => None,
-            };
-            if let Some(n) = name {
-                m.insert(i.port_name, format!("{n} (USB)"));
-            }
+/// Serial ports of this computer at a given moment.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct SerialPorts {
+    pub names: Vec<String>,
+    /// Readable name of each USB adapter, e.g. "Moxa UPort 1150 (USB)".
+    pub labels: std::collections::HashMap<String, String>,
+}
+
+/// Lists the ports and names the USB adapters, without opening any. `None`: the OS gave no answer.
+pub fn detect_serial_ports() -> Option<SerialPorts> {
+    let mut r = SerialPorts::default();
+    for i in serialport::available_ports().ok()? {
+        if let serialport::SerialPortType::UsbPort(u) = &i.port_type {
+            let name = usb_name(u.manufacturer.as_deref(), u.product.as_deref()).unwrap_or_else(|| format!("{:04x}:{:04x}", u.vid, u.pid));
+            r.labels.insert(i.port_name.clone(), format!("{name} (USB)"));
         }
+        r.names.push(i.port_name);
     }
-    m
+    r.names.sort();
+    Some(r)
+}
+
+fn usb_name(manufacturer: Option<&str>, product: Option<&str>) -> Option<String> {
+    let clean = |s: Option<&str>| s.map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+    match (clean(manufacturer), clean(product)) {
+        (Some(mf), Some(pr)) if !pr.to_lowercase().contains(&mf.to_lowercase()) => Some(format!("{mf} {pr}")),
+        (_, Some(pr)) => Some(pr),
+        (mf, None) => mf,
+    }
 }
 
 pub fn scan_serial(ports: Vec<String>, opt: &SerialScanOptions, on_found: &(dyn Fn(&Found) + Sync)) -> Vec<Found> {
@@ -402,6 +413,13 @@ pub fn is_noise_port(p: &str, all: &[String]) -> bool {
     p.strip_prefix("/dev/tty.").is_some_and(|rest| all.iter().any(|q| q == &format!("/dev/cu.{rest}")))
 }
 
+/// Ports worth offering: the USB adapters plugged in, or without any, the other ports except the noise.
+pub fn useful_ports(p: &SerialPorts) -> Vec<String> {
+    let kept: Vec<String> = p.names.iter().filter(|n| !is_noise_port(n, &p.names)).cloned().collect();
+    let usb: Vec<String> = kept.iter().filter(|n| p.labels.contains_key(*n)).cloned().collect();
+    if usb.is_empty() { kept } else { usb }
+}
+
 pub fn resolve_or_err(s: &str) -> Result<SocketAddr> {
     resolve(s).map_err(|e| anyhow::anyhow!("{e}"))
 }
@@ -456,6 +474,20 @@ mod tests {
         let all: Vec<String> = ["/dev/cu.usbserial-220", "/dev/tty.usbserial-220", "/dev/cu.Bluetooth-Incoming-Port", "/dev/cu.debug-console", "/dev/tty.wlan-debug", "/dev/ttyUSB0", "COM3"].iter().map(|s| s.to_string()).collect();
         let kept: Vec<&String> = all.iter().filter(|p| !is_noise_port(p, &all)).collect();
         assert_eq!(kept, vec!["/dev/cu.usbserial-220", "/dev/ttyUSB0", "COM3"]);
+    }
+
+    #[test]
+    fn only_adapters_offered_when_one_is_plugged() {
+        let mut p = SerialPorts { names: ["/dev/cu.Bluetooth-Incoming-Port", "/dev/cu.UPort-1", "/dev/cu.other", "/dev/tty.UPort-1"].iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        // no USB adapter: an internal port may be the RS-485 one
+        assert_eq!(useful_ports(&p), vec!["/dev/cu.UPort-1", "/dev/cu.other"]);
+        for n in ["/dev/cu.UPort-1", "/dev/tty.UPort-1"] {
+            p.labels.insert(n.into(), "UPort 1150 (USB)".into());
+        }
+        assert_eq!(useful_ports(&p), vec!["/dev/cu.UPort-1"]);
+        assert_eq!(usb_name(Some("Moxa"), Some("UPort 1150")).as_deref(), Some("Moxa UPort 1150"));
+        assert_eq!(usb_name(Some("FTDI"), Some("FTDI USB-RS485")).as_deref(), Some("FTDI USB-RS485"));
+        assert_eq!(usb_name(Some(" "), None), None);
     }
 
     #[test]

@@ -19,6 +19,7 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - macOS: the menus are in the menu bar at the top of the screen, with the usual Regbee and Window menus.
 - Buttons and fields in the small panels ("Select", "Groups") look like buttons and fields, and an arrow marks the buttons that open a panel.
 - An empty table and an empty project suggest the first steps.
+- Serial adapters plugged in or removed while Regbee runs are noticed by themselves, without going through the scan. The port lists only show the USB adapters plugged in ("all ports" shows the rest).
 
 ## 0.3.0
 
