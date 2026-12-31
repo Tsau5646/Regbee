@@ -92,13 +92,17 @@ Puis, dans la fenêtre de Regbee : **+ Ajouter**, Modbus TCP, `127.0.0.1`, port 
 | Fonction | Où |
 |---|---|
 | Cartes d'appareils avec voyants (en ligne / hors ligne / trouvé) | à gauche ; **+ Ajouter** (assistant en 3 étapes), **Scanner** (réseau ou série) |
-| Table d'échange : lignes à la main, import CSV, lecture de l'appareil, modèles | **+ Ajouter des lignes** |
+| Table d'échange : lignes à la main, import CSV, lecture de l'appareil, profils | **+ Ajouter des lignes** |
 | Lecture unique ou vue en direct | **Lire une fois** (`⌘R`) · **Vue en direct** (`⌘L`) |
+| Courbes : une par ligne, vue agrandie et export CSV (300 derniers points) | colonne **Tendance** (Expert / Personnalisé), clic pour agrandir |
+| Profils d'équipements : bibliothèque commune à tous les projets, import / export | **Outils** › Profils d'équipements |
 | Réglages validés + état de la liaison (qualité sur les 20 dernières requêtes) | carte « Réglages et état de la liaison », bouton **Modifier** |
-| Toutes les lectures des registres bruts (16/32/64 bits, tous les ordres, ASCII) | clic sur la valeur **Brut** d'une ligne |
+| Toutes les lectures des registres bruts (16/32/64 bits, tous les ordres, ASCII), en lisant jusqu'à 4 registres à partir de la ligne | clic sur la valeur **Brut** d'une ligne |
+| Des bits au lieu d'un nombre : tous, ou un seul bit par ligne | colonne **Bit** |
+| Scan de la table d'un appareil, avec suggestion de flottants | **+ Ajouter des lignes** › Scanner la table de l'appareil |
 | Formats : entiers 8–64 bits, float32/64, ASCII, hex ; 4 ordres d'octets (`ABCD` `CDAB` `BADC` `DCBA`) ; coefficient / décalage | colonnes Type, Taille, Ordre, Coef. |
 | Groupes colorés, lignes déplaçables, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, barre de mode |
-| Comparaison avant / après | ☆ puis **Comparer** |
+| Comparaison avant / après | sélectionne des lignes, puis **Comparer avant / après** |
 | Écriture protégée (mot de déverrouillage « Regbee ») | **Écriture** |
 | Journal des trames | `⌘J` |
 | Rapport CSV / JSON / texte, horodaté (UTC) | `⌘E` |
@@ -153,6 +157,8 @@ regbee decode "42 F6 E9 79" --format f32 --order abcd --expect 123.456 --toleran
 regbee verify plan.json --tcp 192.168.1.20 --unit 1
 ```
 
+`verify` accepte aussi, à la place du plan, un profil d'équipement exporté depuis la fenêtre.
+
 `--address-base 1` : numérotation « comme un manuel » (le premier registre porte le n° 1). Si les valeurs semblent décalées d'un cran, essaie l'autre choix. Les messages de la ligne de commande suivent la langue du système (français ou anglais).
 
 ## Sécurité
@@ -163,8 +169,7 @@ regbee verify plan.json --tcp 192.168.1.20 --unit 1
 
 ## Feuille de route
 
-- Bibliothèque de profils / modèles d'équipements (compteurs d'énergie, variateurs, régulateurs CVC).
-- Courbes en direct (sparklines) sur les registres surveillés.
+- Profils d'équipements prêts à l'emploi (compteurs d'énergie, variateurs, régulateurs CVC), vérifiés sur le matériel.
 - Exécutables macOS et Windows signés / notariés.
 
 ## Contribuer

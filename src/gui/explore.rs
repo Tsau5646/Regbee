@@ -10,6 +10,8 @@ use eframe::egui::{self, Color32, RichText};
 use regbee::decode::{ByteOrder, DataFormat};
 use regbee::prefs::{colon, tr};
 use regbee::probe::{ProbeControl, Report, Zone};
+use regbee::profile::Profile;
+use regbee::recognize::{self, FloatPair, Match};
 use regbee::verify::Check;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -63,6 +65,8 @@ pub struct Item {
     pub selected: bool,
     /// Already in the device table (same zone, same address).
     pub present: bool,
+    /// This address and the next one read like a float.
+    pub float: Option<FloatPair>,
 }
 
 /// Clue level: 0 weak, 1 possible, 2 likely, 3 strong.
@@ -205,6 +209,10 @@ pub struct ExploreState {
     pub filter_zone: Option<&'static str>,
     pub filter_text: String,
     pub sort_by_clue: bool,
+    /// Add the suggested floats as one 32-bit row instead of two 16-bit rows.
+    pub use_floats: bool,
+    /// Official profiles that fit what answered.
+    pub matches: Vec<Match>,
     /// Fold the options on the next frame (a result just arrived: the list needs room).
     pub fold_options: bool,
 }
@@ -235,6 +243,8 @@ impl Default for ExploreState {
             filter_zone: None,
             filter_text: String::new(),
             sort_by_clue: false,
+            use_floats: false,
+            matches: Vec::new(),
             fold_options: false,
         }
     }
@@ -246,6 +256,7 @@ pub enum Action {
     Start,
     Reread,
     Add(Vec<Check>),
+    ApplyProfile(Box<Profile>),
 }
 
 impl ExploreState {
@@ -270,6 +281,7 @@ impl ExploreState {
         self.lines.clear();
         self.items.clear();
         self.ranges.clear();
+        self.matches.clear();
         self.stopped_early = false;
         self.last_failed = 0;
     }
@@ -321,7 +333,7 @@ impl ExploreState {
                         let addr = (range.start as u32 + i as u32) as u16;
                         let present = table.iter().any(|c| c.zone == key && c.address == addr);
                         line.nonzero += (value != 0) as usize;
-                        let mut it = Item { zone, key, title, addr, value, min: 0, max: 0, samples: 0, changes: 0, changed_last: false, dense, selected: false, present };
+                        let mut it = Item { zone, key, title, addr, value, min: 0, max: 0, samples: 0, changes: 0, changed_last: false, dense, selected: false, present, float: None };
                         it.add(value);
                         self.items.push(it);
                     }
@@ -333,6 +345,7 @@ impl ExploreState {
         for p in passes {
             self.apply(p);
         }
+        self.suggest_floats();
         for it in &mut self.items {
             it.selected = it.suggested();
         }
@@ -357,11 +370,41 @@ impl ExploreState {
         self.end_task();
         self.last_failed = failed;
         self.apply(pass);
+        self.suggest_floats();
         for it in &mut self.items {
             if it.changed_last && !it.present {
                 it.selected = true;
             }
         }
+    }
+
+    /// Marks the pairs of neighbouring registers that read like a float (never overlapping).
+    fn suggest_floats(&mut self) {
+        let mut i = 0;
+        while i < self.items.len() {
+            // one run: consecutive addresses of a register zone
+            let mut end = i + 1;
+            while self.items.get(end).is_some_and(|b| b.key == self.items[i].key && self.items[end - 1].addr.checked_add(1) == Some(b.addr)) {
+                end += 1;
+            }
+            let values: Vec<u16> = self.items[i..end].iter().map(|x| x.value).collect();
+            for x in &mut self.items[i..end] {
+                x.float = None;
+            }
+            if matches!(self.items[i].key, "holding" | "input") {
+                for (k, pair) in recognize::float_pairs(&values) {
+                    self.items[i + k].float = Some(pair);
+                }
+            }
+            i = end;
+        }
+    }
+
+    /// Compares what answered with the official profiles. `range`: scanned wire addresses.
+    pub fn recognize(&mut self, profiles: &[Profile], range: (u16, u16), identity: &[String]) {
+        let found = self.items.iter().map(|i| ((i.key.to_string(), i.addr), i.value)).collect();
+        let zones: Vec<&str> = self.ranges.iter().map(|(z, _)| info(*z).0).collect();
+        self.matches = recognize::matches(profiles, &found, range, &zones, identity);
     }
 
     /// Total number of addresses to read again.
@@ -384,17 +427,42 @@ impl ExploreState {
         keep && (t.is_empty() || (i.addr as u32 + base).to_string().contains(t) || i.value.to_string().contains(t))
     }
 
-    /// Ticked rows, named after the displayed address (`base`: 0 or 1).
+    /// Number of rows "Add" would create (same pairing as `selected_rows`, without building them:
+    /// this runs on every frame).
+    fn row_count(&self) -> usize {
+        let mut n = 0;
+        let mut skip = None;
+        for i in &self.items {
+            if skip.take() == Some((i.key, i.addr)) || !i.selected || i.present {
+                continue;
+            }
+            if self.use_floats && i.float.is_some() {
+                skip = i.addr.checked_add(1).map(|a| (i.key, a));
+            }
+            n += 1;
+        }
+        n
+    }
+
+    /// Ticked rows, named after the displayed address (`base`: 0 or 1). With the suggested
+    /// floats, a pair becomes one row and its second half is not added on its own.
     fn selected_rows(&self, base: u32) -> Vec<Check> {
-        self.items
-            .iter()
-            .filter(|i| i.selected && !i.present)
-            .map(|i| Check {
+        let mut rows = Vec::new();
+        let mut skip = None;
+        for i in &self.items {
+            if skip.take() == Some((i.key, i.addr)) || !i.selected || i.present {
+                continue;
+            }
+            let float = i.float.filter(|_| self.use_floats);
+            if float.is_some() {
+                skip = i.addr.checked_add(1).map(|a| (i.key, a));
+            }
+            rows.push(Check {
                 name: format!("{} {}", i.title, i.addr as u32 + base),
                 zone: i.key.into(),
                 address: i.addr,
-                format: DataFormat::U16,
-                order: ByteOrder::Abcd,
+                format: if float.is_some() { DataFormat::F32 } else { DataFormat::U16 },
+                order: float.map(|f| f.order).unwrap_or(ByteOrder::Abcd),
                 count: None,
                 scale: 1.0,
                 offset: 0.0,
@@ -402,8 +470,10 @@ impl ExploreState {
                 addr_style: Default::default(),
                 unit: String::new(),
                 bits: false,
-            })
-            .collect()
+                bit: None,
+            });
+        }
+        rows
     }
 }
 
@@ -438,7 +508,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool, st: &mut ExploreState, dev: 
     super::OsWindow::new(tr("Scanner la table de l'appareil", "Scan the device table"))
         .id_salt("explore")
         .open(open)
-        .default_size([820.0, 720.0])
+        .default_size([960.0, 720.0])
         // the list handles its own scrolling and height
         .scroll(false)
         .show(ctx, |ui| {
@@ -618,6 +688,23 @@ pub fn window(ctx: &egui::Context, open: &mut bool, st: &mut ExploreState, dev: 
                 .color(grey),
             );
 
+            // ---------------------------------------------------------------- official profiles
+            for m in st.matches.iter().take(3) {
+                ui.horizontal_wrapped(|ui| {
+                    let p = &m.profile;
+                    let name = [p.manufacturer.as_str(), p.model.as_str(), p.name.as_str()].iter().filter(|s| !s.trim().is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+                    ui.label(RichText::new(format!("{} {name}", tr("Ressemble à :", "Looks like:"))).strong().color(green));
+                    let mut why = format!("{} / {} {}", m.answering, m.tested, tr("lignes du profil répondent", "rows of the profile answer"));
+                    if m.identified {
+                        why += tr(" · modèle annoncé par l'appareil", " · model announced by the device");
+                    }
+                    ui.label(RichText::new(why).small().color(grey));
+                    if ui.add_enabled(!st.running, Gel::new(tr("Appliquer ce profil", "Apply this profile")).small()).on_hover_text(tr("Ajoute ses lignes à la table. C'est une ressemblance, pas une certitude : vérifie les valeurs.", "Adds its rows to the table. A likeness, not a certainty: check the values.")).clicked() {
+                        action = Action::ApplyProfile(Box::new(p.clone()));
+                    }
+                });
+            }
+
             // ---------------------------------------------------------------- filters + selection
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr("Afficher", "Show"));
@@ -670,15 +757,15 @@ pub fn window(ctx: &egui::Context, open: &mut bool, st: &mut ExploreState, dev: 
 
             // ---------------------------------------------------------------- list
             let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-            let widths = [24.0, 64.0, 74.0, 62.0, 62.0, 96.0, 118.0, 64.0, 56.0];
+            let widths = [24.0, 64.0, 74.0, 62.0, 62.0, 96.0, 118.0, 64.0, 56.0, 130.0];
             ui.horizontal(|ui| {
-                let heads = ["", tr("Indice", "Clue"), tr("Zone", "Zone"), tr("Adresse", "Address"), tr("Valeur", "Value"), tr("Min → max", "Min → max"), tr("Lectures", "Reads"), "Hex", tr("Signé", "Signed")];
+                let heads = ["", tr("Indice", "Clue"), tr("Zone", "Zone"), tr("Adresse", "Address"), tr("Valeur", "Value"), tr("Min → max", "Min → max"), tr("Lectures", "Reads"), "Hex", tr("Signé", "Signed"), tr("Suggestion", "Suggestion")];
                 for (w, h) in widths.iter().zip(heads) {
                     ui.add_sized([*w, row_h], egui::Label::new(RichText::new(h).small().color(grey)));
                 }
             });
             // remaining room minus the legend and the "Add" button
-            let list_h = (ui.available_height() - 90.0).clamp(80.0, 420.0);
+            let list_h = (ui.available_height() - 112.0).clamp(80.0, 420.0);
             egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show_rows(ui, row_h, visible.len(), |ui, range| {
                 for &i in &visible[range] {
                     let it = &mut st.items[i];
@@ -713,6 +800,9 @@ pub fn window(ctx: &egui::Context, open: &mut bool, st: &mut ExploreState, dev: 
                         let bits = matches!(it.key, "coil" | "discrete");
                         cell(ui, widths[7], if bits { "—".into() } else { format!("0x{:04X}", it.value) }, col);
                         cell(ui, widths[8], if bits { "—".into() } else { (it.value as i16).to_string() }, col);
+                        let hint = it.float.map(|f| format!("float {} ≈ {}", format!("{:?}", f.order).to_uppercase(), regbee::conv::scaled_num(f.value, 1.0, 0.0))).unwrap_or_default();
+                        ui.add_sized([widths[9], row_h], egui::Label::new(RichText::new(hint).small().color(orange)).sense(egui::Sense::hover()))
+                            .on_hover_text(tr("Cette adresse et la suivante, lues ensemble, ressemblent à un nombre à virgule sur 32 bits. Modbus n'indique pas les types : à vérifier.", "This address and the next one, read together, look like a 32-bit float. Modbus does not give types: check it."));
                         if it.present {
                             ui.label(RichText::new(tr("★ dans la table", "★ in the table")).small().color(grey));
                         }
@@ -730,7 +820,11 @@ pub fn window(ctx: &egui::Context, open: &mut bool, st: &mut ExploreState, dev: 
 
             // ---------------------------------------------------------------- add
             ui.separator();
-            let n = st.items.iter().filter(|i| i.selected && !i.present).count();
+            let floats = st.items.iter().filter(|i| i.float.is_some()).count();
+            if floats > 0 {
+                ui.gel_check(&mut st.use_floats, format!("{} ({floats})", tr("Ajouter les flottants suggérés en une ligne de 32 bits", "Add the suggested floats as one 32-bit row")));
+            }
+            let n = st.row_count();
             ui.horizontal(|ui| {
                 if ui.add_enabled(n > 0 && !st.running, Gel::new(format!("{} {} {}", tr("Ajouter", "Add"), fmt_count(n as u32), tr("ligne(s) à la table", "row(s) to the table"))).primary()).clicked() {
                     action = Action::Add(st.selected_rows(base));
@@ -746,11 +840,28 @@ mod tests {
     use super::*;
 
     fn item(values: &[u16], dense: bool) -> Item {
-        let mut it = Item { zone: Zone::HoldingRegisters, key: "holding", title: "Holding", addr: 0, value: 0, min: 0, max: 0, samples: 0, changes: 0, changed_last: false, dense, selected: false, present: false };
+        let mut it = Item { zone: Zone::HoldingRegisters, key: "holding", title: "Holding", addr: 0, value: 0, min: 0, max: 0, samples: 0, changes: 0, changed_last: false, dense, selected: false, present: false, float: None };
         for &v in values {
             it.add(v);
         }
         it
+    }
+
+    #[test]
+    fn suggested_floats_become_one_row() {
+        let r = regbee::decode::encode(230.5, DataFormat::F32, ByteOrder::Abcd).unwrap();
+        let mut st = ExploreState::default();
+        for (addr, v) in [(10, r[0]), (11, r[1]), (12, 7)] {
+            let mut it = item(&[v], false);
+            (it.addr, it.selected) = (addr, true);
+            st.items.push(it);
+        }
+        st.suggest_floats();
+        assert_eq!(st.selected_rows(0).len(), 3, "never applied without asking");
+        st.use_floats = true;
+        let rows = st.selected_rows(1);
+        assert_eq!(rows.iter().map(|c| (c.address, c.format)).collect::<Vec<_>>(), vec![(10, DataFormat::F32), (12, DataFormat::U16)]);
+        assert_eq!((rows[0].name.as_str(), st.row_count()), ("Holding 11", 2));
     }
 
     #[test]

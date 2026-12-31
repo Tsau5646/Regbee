@@ -122,32 +122,43 @@ pub fn list_grid(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, vals: 
     });
 }
 
-/// Compact strip for a table cell: one small box per bit, most significant on the left, 16 per
-/// row. Clickable (opens the details).
-pub fn strip(ui: &mut Ui, logical: u64, bits: u32) -> egui::Response {
-    let (w, h, gap, bgap) = (7.0, 12.0, 1.5, 4.0);
+/// Compact strip for the exchange table. `editable`: bigger cells, and the second value is the bit
+/// that was clicked (bit 0 = least significant).
+pub fn strip(ui: &mut Ui, logical: u64, bits: u32, editable: bool) -> (egui::Response, Option<u32>) {
+    let (w, h, gap, bgap) = if editable { (11.0, 12.0, 2.0, 5.0) } else { (7.0, 12.0, 1.5, 4.0) };
     let per_row = bits.min(16) as usize;
     let rows = (bits as usize).div_ceil(per_row);
     let row_w = per_row as f32 * w + (per_row - 1) as f32 * gap + ((per_row - 1) / 8) as f32 * (bgap - gap);
     let (rect, resp) = ui.allocate_exact_size(vec2(row_w, rows as f32 * (h + 3.0) - 3.0), Sense::click());
+    let at = |r: usize, c: usize| Rect::from_min_size(pos2(rect.left() + c as f32 * (w + gap) + (c / 8) as f32 * (bgap - gap), rect.top() + r as f32 * (h + 3.0)), vec2(w, h));
+    let number = |r: usize, c: usize| bits as usize - 1 - (r * per_row + c);
+    // half the gap around a cell still counts for it
+    let pointed = resp.hover_pos().filter(|_| editable).and_then(|p| (0..rows).flat_map(|r| (0..per_row).map(move |c| (r, c))).find(|&(r, c)| at(r, c).expand(1.0).contains(p)).map(|(r, c)| (r, c, number(r, c))));
     if ui.is_rect_visible(rect) {
         let p = style::pal();
         for r in 0..rows {
             for c in 0..per_row {
-                let i = bits as usize - 1 - (r * per_row + c);
-                let on = logical >> i & 1 == 1;
-                let x = rect.left() + c as f32 * (w + gap) + (c / 8) as f32 * (bgap - gap);
-                let y = rect.top() + r as f32 * (h + 3.0);
-                let cr = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                let on = logical >> number(r, c) & 1 == 1;
+                let cr = at(r, c);
                 if on {
                     ui.painter().extend(gel_shapes(cr, 2.0, Look::vivid(on_color())));
                 } else {
                     ui.painter().rect(cr, CornerRadius::same(2), p.surface, Stroke::new(1.0, p.field_line), StrokeKind::Inside);
+                }
+                if pointed.is_some_and(|x| (x.0, x.1) == (r, c)) {
+                    ui.painter().rect_stroke(cr.expand(1.0), CornerRadius::same(3), Stroke::new(1.5, p.accent), StrokeKind::Outside);
                 }
             }
         }
     }
     let act = regbee::conv::active_bits(logical, bits);
     let list = if act.is_empty() { tr("aucun", "none").to_string() } else { act.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", ") };
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} {list}\n{}", tr("Bits à 1 :", "Bits set:"), tr("Cliquer pour le détail (et basculer un bit si l'écriture est activée)", "Click for details (and toggle a bit if writing is enabled)")))
+    let bit = pointed.map(|x| x.2 as u32);
+    let hint = match bit {
+        Some(n) => format!("Bit {n} = {} · {}", logical >> n & 1, tr("cliquer pour le basculer", "click to toggle it")),
+        None if editable => tr("Clique sur un bit pour le basculer", "Click a bit to toggle it").to_string(),
+        None => tr("Cliquer pour le détail", "Click for details").to_string(),
+    };
+    let clicked = bit.filter(|_| resp.clicked());
+    (resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} {list}\n{hint}", tr("Bits à 1 :", "Bits set:"))), clicked)
 }

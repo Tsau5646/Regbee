@@ -357,13 +357,26 @@ pub fn crc_ok(frame: &[u8]) -> bool {
 }
 
 /// Sends an RTU frame and reads the answer (PDU without address or CRC).
+/// Pause after a broadcast, the time for every slave to process it (the serial line spec gives
+/// 100 to 200 ms).
+const TURNAROUND: Duration = Duration::from_millis(200);
+
+/// Sends a frame. A request to address 0 is a broadcast: only writes make sense, no slave
+/// answers, and the response returned is the one a single slave would have echoed.
 fn rtu_exchange(io: &mut (impl Read + Write), unit: u8, pdu: &[u8]) -> Result<Vec<u8>> {
+    if unit == 0 && !matches!(pdu.first(), Some(5 | 6 | 15 | 16)) {
+        return Err(Error::Protocol(tr("adresse 0 = diffusion : seules les écritures sont possibles, aucun esclave ne répond à une lecture", "address 0 = broadcast: only writes are possible, no slave answers a read").into()));
+    }
     let mut frame = Vec::with_capacity(pdu.len() + 3);
     frame.push(unit);
     frame.extend_from_slice(pdu);
     frame.extend_from_slice(&crc16(&frame).to_le_bytes());
     io.write_all(&frame)?;
     io.flush()?;
+    if unit == 0 {
+        std::thread::sleep(TURNAROUND);
+        return Ok(pdu[..pdu.len().min(5)].to_vec());
+    }
 
     let resp = read_rtu_frame(io)?;
     if resp[0] != unit {
@@ -379,7 +392,56 @@ impl Transport for RtuTransport {
             RtuIo::Serial(link) => link.request(unit, pdu),
             // Without a transaction id a late answer would be taken for the next one,
             // so the connection is reopened after any error (see `TcpLink`).
-            RtuIo::Tcp(link) => link.exchange(|s| rtu_exchange(s, unit, pdu)),
+            RtuIo::Tcp(link) => {
+                let r = link.exchange(|s| rtu_exchange(s, unit, pdu));
+                if unit == 0 {
+                    // a gateway that answers anyway must not shift the next read
+                    link.stream = None;
+                }
+                r
+            }
         }
+    }
+
+    fn broadcasts(&self, unit: u8) -> bool {
+        unit == 0
+    }
+}
+
+#[cfg(test)]
+mod broadcast_tests {
+    use super::*;
+
+    /// Records what is sent; a read means the code waited for an answer.
+    #[derive(Default)]
+    struct Line(Vec<u8>);
+    impl Read for Line {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("no slave answers a broadcast")
+        }
+    }
+    impl Write for Line {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn broadcast_writes_without_waiting_for_an_answer() {
+        let mut line = Line::default();
+        let t = Instant::now();
+        assert_eq!(rtu_exchange(&mut line, 0, &[6, 0, 10, 0, 42]).unwrap(), vec![6, 0, 10, 0, 42]);
+        assert!(t.elapsed() >= TURNAROUND, "slaves need time before the next frame");
+        assert_eq!(line.0[..6], [0, 6, 0, 10, 0, 42]);
+        // several registers: the echo stops after the quantity
+        assert_eq!(rtu_exchange(&mut line, 0, &[16, 0, 1, 0, 1, 2, 0, 7]).unwrap(), vec![16, 0, 1, 0, 1]);
+        // reads are refused before anything is sent
+        let sent = line.0.len();
+        assert!(rtu_exchange(&mut line, 0, &[3, 0, 0, 0, 1]).is_err());
+        assert_eq!(line.0.len(), sent);
     }
 }

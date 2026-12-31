@@ -280,6 +280,15 @@ pub fn status_text(ui: &mut egui::Ui, kind: &str, col: Color32, text: impl Into<
     .response
 }
 
+/// Like [`status_text`], for a long message: it goes on to the next line instead of being cut off.
+pub fn status_wrapped(ui: &mut egui::Ui, kind: &str, col: Color32, text: impl Into<String>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        status_icon(ui, kind, col);
+        ui.add(egui::Label::new(RichText::new(text.into()).color(col)).wrap());
+    });
+}
+
 /// Logo (magnifying glass + honeycomb) drawn as vectors, `size` in points.
 pub fn logo(ui: &mut egui::Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());

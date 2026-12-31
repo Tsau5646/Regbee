@@ -59,7 +59,7 @@ const SECTIONS: &[Sec] = &[
             ),
             B::H("En quatre étapes", "In four steps"),
             B::Li("1. Ajoute un appareil : « + Ajouter » dans la liste de gauche, ou Fichier › Nouvel appareil.", "1. Add a device: “+ Add” in the left list, or File › New device."),
-            B::Li("2. Remplis sa table : « + Ajouter des lignes » (saisie, fichier CSV, scan de l'appareil ou modèle).", "2. Fill its table: “+ Add rows” (manual entry, CSV file, scanning the device, or a template)."),
+            B::Li("2. Remplis sa table : « + Ajouter des lignes » (saisie, fichier CSV, scan de l'appareil ou profil).", "2. Fill its table: “+ Add rows” (manual entry, CSV file, scanning the device, or a profile)."),
             B::Li("3. Lis les valeurs : « Lire une fois » ou la vue en direct.", "3. Read the values: “Read once” or the live view."),
             B::Li("4. Analyse : compare avant / après, regarde le journal, exporte un rapport.", "4. Analyse: compare before / after, look at the log, export a report."),
             B::Tip(
@@ -111,8 +111,13 @@ const SECTIONS: &[Sec] = &[
             B::P("« + Ajouter des lignes » propose quatre façons :", "“+ Add rows” offers four ways:"),
             B::Li("Une ligne manuelle : tu règles ensuite nom, zone, adresse, format, coefficient, décalage et unité directement dans le tableau.", "One manual row: then set name, zone, address, format, coefficient, offset and unit directly in the table."),
             B::Li("Importer un fichier CSV : un export Excel ou le tableau du constructeur (nom, zone, adresse, format, coefficient, décalage, unité). Les adresses déjà présentes sont ignorées.", "Import a CSV file: an Excel export or the manufacturer's table (name, zone, address, format, coefficient, offset, unit). Addresses already present are skipped."),
-            B::Li("Scanner la table de l'appareil : pour un appareil sans documentation. Dans « Options d'affinage », règle la plage d'adresses, les zones, le nombre de lectures, la pause entre requêtes et la précision, puis « Lancer le scan » ; Pause et Arrêter restent disponibles, avec une barre de progression. Regbee liste ensuite chaque adresse lisible avec ses indices (● lisible dans une zone clairsemée, ● non nulle, ●● varie) ; les valeurs non nulles ou qui varient sont pré-cochées. Filtre, coche ce qui t'intéresse et ajoute seulement ces lignes. Astuce : fais bouger l'installation puis « Relire maintenant » : ce qui a changé ressort et se coche. Un indice n'est pas une preuve : une valeur fixe peut être une constante, une mesure stable ou un registre inutilisé.", "Scan the device table: for a device without documentation. In “Refine options”, set the address range, zones, number of reads, pause between requests and precision, then “Start the scan”; Pause and Stop stay available, with a progress bar. Regbee then lists every readable address with its clues (● readable in a sparse zone, ● non-zero, ●● changes); non-zero or changing values are pre-ticked. Filter, tick what you want and add only those rows. Tip: make the installation move, then “Read again now”: what changed stands out and gets ticked. A clue is not proof: a fixed value can be a constant, a stable measurement or an unused register."),
-            B::Li("Appliquer un modèle : réutilise la table enregistrée d'un autre appareil du même type. « Enregistrer cette table comme modèle… » crée un modèle ; Outils › Gérer les modèles de table les supprime.", "Apply a template: reuses the saved table of another device of the same type. “Save this table as a template…” creates one; Tools › Manage table templates deletes them."),
+            B::Li("Scanner la table de l'appareil : pour un appareil sans documentation. Dans « Options d'affinage », règle la plage d'adresses, les zones, le nombre de lectures, la pause entre requêtes et la précision, puis « Lancer le scan » ; Pause et Arrêter restent disponibles, avec une barre de progression. Regbee liste ensuite chaque adresse lisible avec ses indices (● lisible dans une zone clairsemée, ● non nulle, ●● varie) ; les valeurs non nulles ou qui varient sont pré-cochées. Filtre, coche ce qui t'intéresse et ajoute seulement ces lignes. Astuce : fais bouger l'installation puis « Relire maintenant » : ce qui a changé ressort et se coche. Un indice n'est pas une preuve : une valeur fixe peut être une constante, une mesure stable ou un registre inutilisé. La colonne « Suggestion » signale les paires qui ressemblent à un flottant 32 bits : coche « Ajouter les flottants suggérés » pour en faire une seule ligne. Si ce qui répond ressemble à un profil officiel livré avec Regbee, il est proposé (aucun n'est encore livré).", "Scan the device table: for a device without documentation. In “Refine options”, set the address range, zones, number of reads, pause between requests and precision, then “Start the scan”; Pause and Stop stay available, with a progress bar. Regbee then lists every readable address with its clues (● readable in a sparse zone, ● non-zero, ●● changes); non-zero or changing values are pre-ticked. Filter, tick what you want and add only those rows. Tip: make the installation move, then “Read again now”: what changed stands out and gets ticked. A clue is not proof: a fixed value can be a constant, a stable measurement or an unused register. The “Suggestion” column points out pairs that read like a 32-bit float: tick “Add the suggested floats” to make each one a single row. If what answers looks like an official profile shipped with Regbee, it is offered (none is shipped yet)."),
+            B::Li("Appliquer un profil : ajoute la table enregistrée pour un modèle d'appareil. Regbee annonce d'abord les lignes ajoutées et celles ignorées (même zone, adresse et format). Aucun profil constructeur n'est livré : vérifie un profil reçu avec la documentation de ton appareil avant d'écrire.", "Apply a profile: adds the table saved for a device model. Regbee first lists the rows added and those skipped (same zone, address and format). No manufacturer profile is shipped: check a profile you were given against your device's documentation before writing."),
+            B::H("Profils d'équipements", "Device profiles"),
+            B::P(
+                "« Enregistrer cette table comme profil… » range la table (lignes et groupes) dans une bibliothèque commune à tous les projets, avec fabricant, modèle, firmware et source. Outils › Profils d'équipements : rechercher, appliquer, importer, exporter, supprimer. Les modèles d'un projet plus ancien y sont listés et peuvent être copiés dans la bibliothèque. En ligne de commande, « regbee verify » accepte aussi un fichier profil.",
+                "“Save this table as a profile…” stores the table (rows and groups) in a library shared by every project, with manufacturer, model, firmware and source. Tools › Device profiles: search, apply, import, export, delete. The templates of an older project are listed there and can be copied to the library. On the command line, “regbee verify” also accepts a profile file.",
+            ),
             B::H("Saisir une adresse", "Typing an address"),
             B::P(
                 "Le mode de saisie se choisit dans Affichage › Adresses : Auto, Décimal, Hexadécimal ou Modicon. En Auto : « 0x01F4 » est lu en hexadécimal, « 40001 » ou « 400001 » (5 ou 6 chiffres) comme une adresse Modicon, le reste en décimal.",
@@ -141,14 +146,14 @@ const SECTIONS: &[Sec] = &[
                 "Byte order: ABCD (Modbus standard), BADC (swapped bytes), CDAB (swapped words), DCBA (fully reversed). A misread Float32 often gives absurd values: try the other orders.",
             ),
             B::Li(
-                "Signal : Analogique (mesure, consigne… affichée en nombre) ou TOR (bits) pour un mot d'entrées / sorties tout-ou-rien : chaque bit s'affiche en case (vert = 1).",
-                "Signal: Analog (measurement, setpoint… shown as a number) or Digital (bits) for a word of on/off inputs / outputs: each bit is shown as a box (green = 1).",
+                "Bit : coche la case pour voir des bits au lieu d'un nombre. « tous » affiche chaque bit en case (vert = 1) ; « Bit 3 » ne suit que celui-là, ce qui permet une ligne par fonction. Écrire un bit seul relit le registre juste avant et conserve les autres.",
+                "Bit: tick the box to see bits instead of a number. “all” shows each bit as a box (green = 1); “Bit 3” follows that one only, so you can have one row per function. Writing a single bit reads the register again first and keeps the others.",
             ),
             B::H("Valeur affichée", "Displayed value"),
             B::Code("valeur = brut × coefficient + décalage\nexemple : brut 215, coef. 0,1, décalage −10  →  11,5"),
             B::P(
-                "La colonne « Brut » (modes Expert / Personnalisé) montre les registres tels qu'ils sont arrivés, en hexadécimal. Un clic dessus ouvre toutes leurs interprétations (16, 32, 64 bits, ASCII) et leurs bits ; un clic sur une interprétation l'applique à la ligne.",
-                "The “Raw” column (Expert / Custom modes) shows the registers exactly as they arrived, in hexadecimal. A click on it opens all their interpretations (16, 32, 64 bits, ASCII) and their bits; a click on an interpretation applies it to the row.",
+                "La colonne « Brut » (modes Expert / Personnalisé) montre les registres tels qu'ils sont arrivés, en hexadécimal. Un clic dessus ouvre toutes leurs interprétations (16, 32, 64 bits, ASCII) et leurs bits ; un clic sur une interprétation l'applique à la ligne. La fenêtre lit jusqu'à 4 registres à partir de la ligne, même si elle n'en utilise qu'un.",
+                "The “Raw” column (Expert / Custom modes) shows the registers exactly as they arrived, in hexadecimal. A click on it opens all their interpretations (16, 32, 64 bits, ASCII) and their bits; a click on an interpretation applies it to the row. The window reads up to 4 registers from the row, even if the row uses only one.",
             ),
             B::Tip("Exemple : les deux registres 4210 0000 en Float32 ABCD valent 36,0.", "Example: the two registers 4210 0000 as Float32 ABCD equal 36.0."),
             B::H("Décodeur de trame hexa", "Hex frame decoder"),
@@ -168,7 +173,11 @@ const SECTIONS: &[Sec] = &[
             ),
             B::Li("✔ : l'appareil a répondu.", "✔: the device answered."),
             B::Li("✘ : erreur ou pas de réponse ; survole la ligne ou regarde l'état de la liaison pour le détail.", "✘: error or no answer; hover the row or look at the link status for details."),
-            B::Li("Une valeur attendue différente de la valeur lue (colonne « Attendu », selon le mode) est signalée.", "An expected value different from the value read (“Expected” column, depending on the mode) is flagged."),
+            B::H("Courbes", "Trends"),
+            B::P(
+                "La colonne « Tendance » (modes Expert et Personnalisé) dessine les valeurs lues, chaque courbe entre son minimum et son maximum. Clique pour l'agrandir, lire une valeur au survol (heure UTC) et l'exporter en CSV. Les 300 derniers points sont gardés en mémoire, pas dans le projet. La courbe suit la ligne quand tu la déplaces et repart de zéro si tu changes son adresse, son format ou son échelle. Pas de courbe pour un texte, un hexa ou un mot affiché avec tous ses bits.",
+                "The “Trend” column (Expert and Custom modes) draws the values read, each curve between its own minimum and maximum. Click it to enlarge, hover to read a value (UTC time) and export it to CSV. The last 300 points are kept in memory, not in the project. A curve follows its row when you move it and starts again if you change its address, format or scale. No curve for text, hex or a word shown as all its bits.",
+            ),
             B::H("Codes d'exception Modbus", "Modbus exception codes"),
             B::Code("01  fonction illégale             02  adresse de donnée illégale\n03  valeur de donnée illégale     04  défaillance de l'esclave\n05  acquittement                  06  esclave occupé (réessayer)"),
             B::P(
@@ -194,7 +203,23 @@ const SECTIONS: &[Sec] = &[
             B::H("Colonnes", "Columns"),
             B::Li("Tire sur la barre à droite d'un titre de colonne pour l'élargir ou la rétrécir. Affichage › Réinitialiser la largeur des colonnes remet tout à zéro.", "Drag the bar on the right of a column title to widen or narrow it. View › Reset column widths puts everything back."),
             B::Li("Une colonne sans aucune information (par exemple Unité) est masquée automatiquement ; le bouton « tout afficher » la rétablit.", "A column with no information at all (for example Unit) is hidden automatically; the “show all” button brings it back."),
-            B::Li("La colonne des boutons (☆, Écrire, ×) reste collée à droite, même quand le tableau défile.", "The buttons column (☆, Write, ×) stays glued to the right, even when the table scrolls."),
+            B::Li(
+                "Sélectionner des lignes : coche leur case (Maj pour une plage), ou clique sur la ligne hors des champs (Maj : plage, Cmd / Ctrl : ajouter). Le bouton « Sélectionner » trie par zone, adresses, nom, groupe, valeur à 0 ou erreur.",
+                "Selecting rows: tick their box (Shift for a range), or click the row outside its fields (Shift: range, Cmd / Ctrl: add). The “Select” button picks by zone, addresses, name, group, value 0 or error.",
+            ),
+            B::Li(
+                "Supprimer : « Supprimer la sélection » ou la touche Suppr. Au-delà de 10 lignes, une confirmation est demandée. « Annuler la suppression » (Cmd / Ctrl+Z) les remet à leur place, tant que Regbee reste ouvert.",
+                "Deleting: “Delete selection” or the Delete key. Above 10 rows, a confirmation is asked. “Undo deletion” (Cmd / Ctrl+Z) puts them back, as long as Regbee stays open.",
+            ),
+            B::Li(
+                "Trier : clique sur le titre d'une colonne (Nom, Zone, Adresse, Type, Groupe, Valeur lue). Seul l'affichage change : la table enregistrée garde son ordre. Trois clics y reviennent.",
+                "Sorting: click a column title (Name, Zone, Address, Type, Group, Value). Only the display changes: the saved table keeps its order. A third click goes back to it.",
+            ),
+            B::Li("« Grouper » range les lignes sous un bandeau par groupe, qu'un clic plie ou déplie.", "“Group” puts the rows under one band per group; a click folds or unfolds it."),
+            B::Li(
+                "Écriture activée : un clic sur un bit (ou sur la valeur d'une bobine) demande confirmation, puis l'écrit.",
+                "With writing enabled, a click on a bit (or on a coil's value) asks for confirmation, then writes it.",
+            ),
             B::H("Trois modes d'affichage", "Three display modes"),
             B::Li("Simplifié : nom, adresse, format, valeur, unité, état.", "Simple: name, address, format, value, unit, status."),
             B::Li("Expert : toutes les colonnes (zone, coefficient, brut…).", "Expert: every column (zone, scale, raw…)."),
@@ -211,12 +236,12 @@ const SECTIONS: &[Sec] = &[
         title: ("Comparer avant / après", "Comparing before / after"),
         blocks: &[
             B::P("Utile pour voir ce qui change quand on agit sur une machine.", "Useful to see what changes when you act on a machine."),
-            B::Li("Clique sur ☆ à gauche des boutons d'une ligne pour l'épingler (★). Tu peux épingler des lignes de plusieurs appareils (modes Expert / Personnalisé).", "Click ☆ next to a row's buttons to pin it (★). You can pin rows from several devices (Expert / Custom modes)."),
+            B::Li("Sélectionne des lignes dans la table (cases à cocher), puis « Comparer avant / après ». Tu peux ajouter des lignes de plusieurs appareils.", "Select rows in the table (check boxes), then “Compare before / after”. Rows of several devices can be added."),
             B::Li("Ouvre « Comparer » : « + Ajouter des lignes » permet de choisir des lignes dans une liste, par appareil.", "Open “Compare”: “+ Add rows” lets you pick rows from a list, per device."),
             B::Li("« Figer les valeurs » mémorise les valeurs actuelles. Agis sur la machine, puis « Lire maintenant les appareils concernés ».", "“Freeze the values” memorises the current values. Act on the machine, then “Read the devices involved now”."),
             B::Li("Les lignes qui ont changé sont surlignées en orange dans le tableau, avec « avant : X », et la fenêtre donne l'écart.", "Rows that changed are highlighted in orange in the table, with “before: X”, and the window gives the difference."),
-            B::Li("« Effacer le point figé » oublie les valeurs mémorisées ; « Vider la sélection » dépingle tout.", "“Clear the frozen point” forgets the memorised values; “Clear selection” unpins everything."),
-            B::Tip("Les lignes épinglées et le point figé ne sont gardés que pendant la session : ils ne sont pas enregistrés dans le projet.", "Pinned rows and the frozen point are kept for the session only: they are not saved in the project."),
+            B::Li("« Effacer le point figé » oublie les valeurs mémorisées ; « Vider la sélection » retire toutes les lignes de la comparaison.", "“Clear the frozen point” forgets the memorised values; “Clear selection” removes every row from the comparison."),
+            B::Tip("Les lignes à comparer et le point figé ne sont gardés que pendant la session : ils ne sont pas enregistrés dans le projet.", "The rows compared and the frozen point are kept for the session only: they are not saved in the project."),
         ],
     },
     Sec {
@@ -231,7 +256,7 @@ const SECTIONS: &[Sec] = &[
                 "L'écriture est désactivée par défaut, appareil par appareil. Seuls les Holding Registers (FC06 / FC16) et les Coils (FC05) peuvent être écrits ; les Input Registers et Discrete Inputs sont en lecture seule, et les formats texte / hexadécimal ne s'écrivent pas.",
                 "Writing is off by default, device by device. Only Holding Registers (FC06 / FC16) and Coils (FC05) can be written; Input Registers and Discrete Inputs are read-only, and text / hexadecimal formats cannot be written.",
             ),
-            B::Li("Clique sur « Écrire » sur une ligne, ou sur « Écriture » en haut de l'appareil.", "Click “Write” on a row, or the “Write” button at the top of the device."),
+            B::Li("Clique sur « Écriture » en haut de l'appareil pour l'activer. Les valeurs qui peuvent s'écrire sont alors soulignées en rouge : clique dessus.", "Click the “Write” button at the top of the device to enable it. The values that can be written are then underlined in red: click one."),
             B::Li(
                 "Si l'écriture n'est pas activée : tape le mot Regbee puis « Activer l'écriture pour cet appareil ». Un bandeau rouge rappelle qu'elle est active, avec un bouton pour la désactiver (aussi dans le menu Appareil).",
                 "If writing is not enabled: type the word Regbee then “Enable writing for this device”. A red banner reminds you it is on, with a button to turn it off (also in the Device menu).",

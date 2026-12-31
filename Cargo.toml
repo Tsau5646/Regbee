@@ -1,6 +1,6 @@
 [package]
 name = "regbee"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "Modbus register explorer, scanner and table tester (TCP, RTU, RTU over TCP)"
 default-run = "regbee"
@@ -16,6 +16,7 @@ clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.38", optional = true, default-features = true }
 rfd = { version = "0.18.0", optional = true }
 egui_extras = { version = "0.38", optional = true }
+egui_plot = { version = "0.39", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = { version = "4", default-features = false }
@@ -36,7 +37,7 @@ strip = true
 [features]
 default = []
 # Graphical app: cargo build --release --features gui
-gui = ["dep:eframe", "dep:rfd", "dep:egui_extras", "dep:objc2"]
+gui = ["dep:eframe", "dep:rfd", "dep:egui_extras", "dep:egui_plot", "dep:objc2"]
 
 [[bin]]
 name = "regbee"

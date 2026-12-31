@@ -7,7 +7,7 @@ use regbee::protocol::Client;
 use regbee::scan::*;
 use regbee::sim::{self, SimConfig};
 use regbee::transport::*;
-use regbee::verify::{run_plan, Plan};
+use regbee::verify::run_plan;
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -28,7 +28,7 @@ enum Cmd {
     Ports,
     /// Decode a hex frame (Modbus TCP, RTU, PDU or raw data) and compare it with an expected value
     Decode(DecodeArgs),
-    /// Replay a read plan (JSON) on a device: exit code 1 if a read fails
+    /// Replay a read plan or a device profile (JSON) on a device: exit code 1 if a read fails
     Verify(VerifyArgs),
     /// Start a simulated Modbus device for practice
     Sim(SimArgs),
@@ -103,7 +103,7 @@ struct TargetArgs {
 
 #[derive(Args)]
 struct VerifyArgs {
-    /// Read plan file (JSON)
+    /// Read plan or device profile (JSON)
     plan: String,
     #[command(flatten)]
     target: TargetArgs,
@@ -256,8 +256,8 @@ fn main() -> Result<()> {
         }
         Cmd::Decode(a) => decode_cmd(a),
         Cmd::Verify(a) => {
-            let plan: Plan = serde_json::from_str(&std::fs::read_to_string(&a.plan).with_context(|| format!("{} {}", tr("lecture de", "reading"), a.plan))?)
-                .context(tr("plan de lecture JSON invalide", "invalid JSON read plan"))?;
+            let plan = regbee::profile::parse_plan(&std::fs::read_to_string(&a.plan).with_context(|| format!("{} {}", tr("lecture de", "reading"), a.plan))?)
+                .map_err(|e| anyhow::anyhow!("{} {e}", tr("plan de lecture JSON invalide :", "invalid JSON read plan:")))?;
             let (mut client, target) = connect(&a.target)?;
             let results = run_plan(&mut client, &plan);
             let failed = results.iter().filter(|r| !r.ok).count();

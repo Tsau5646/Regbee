@@ -72,6 +72,11 @@ fn one() -> u8 {
 }
 
 impl Conn {
+    /// Address 0 on serial framing: writes go to every slave and none answers.
+    pub fn is_broadcast(&self) -> bool {
+        self.unit == 0 && self.link != Link::Tcp
+    }
+
     pub fn connect(&self) -> Result<Client, String> {
         // Table addresses are always wire addresses (first register = 0).
         // `address_base` (0 or 1) only affects how addresses are typed and shown in the UI.
@@ -496,6 +501,7 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
             "groupe" | "group" => "group",
             "unite" | "unit" => "unit",
             "nombre" | "count" | "longueur" | "length" | "taille" | "size" => "count",
+            "bit" => "bit",
             _ => return None,
         })
     };
@@ -540,7 +546,8 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
             group: get("group").unwrap_or("").to_string(),
             addr_style: Default::default(),
             unit: get("unit").unwrap_or("").to_string(),
-            bits: false,
+            bits: get("bit").is_some(),
+            bit: get("bit").and_then(|b| b.parse().ok()),
         });
     }
     if out.is_empty() {
@@ -551,13 +558,19 @@ pub fn import_csv(text: &str) -> Result<Vec<Check>, String> {
 
 /// CSV export of a table (semicolon-separated, as Excel expects with European settings).
 pub fn export_csv(rows: &[Check]) -> String {
-    let mut s = String::from(tr("nom;zone;adresse;type;ordre;echelle;decalage;groupe;unite;nombre\n", "name;zone;address;type;order;scale;offset;group;unit;count\n"));
+    let mut s = String::from(tr("nom;zone;adresse;type;ordre;echelle;decalage;groupe;unite;nombre;bit\n", "name;zone;address;type;order;scale;offset;group;unit;count;bit\n"));
     for c in rows {
         let ty = serde_json::to_value(c.format).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
         let or = serde_json::to_value(c.order).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
         // `count`: number of registers (required for ascii/hex, empty otherwise).
         let count = c.count.map(|n| n.to_string()).unwrap_or_default();
-        s.push_str(&format!("{};{};{};{};{};{};{};{};{};{count}\n", c.name.replace(';', ","), c.zone, c.address, ty, or, c.scale, c.offset, c.group.replace(';', ","), c.unit.replace(';', ",")));
+        // `bit`: a number for a single-bit row, "all" for a word shown bit by bit, empty otherwise.
+        let bit = match c.bit.filter(|_| c.bits) {
+            Some(n) => n.to_string(),
+            None if c.bits => "all".into(),
+            None => String::new(),
+        };
+        s.push_str(&format!("{};{};{};{};{};{};{};{};{};{count};{bit}\n", c.name.replace(';', ","), c.zone, c.address, ty, or, c.scale, c.offset, c.group.replace(';', ","), c.unit.replace(';', ",")));
     }
     s
 }

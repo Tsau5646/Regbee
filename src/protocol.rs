@@ -79,6 +79,12 @@ pub fn crc16(data: &[u8]) -> u16 {
 
 /// A transport exchanges a PDU (function code + data) with a slave.
 pub trait Transport: Send {
+    /// Is a request to this unit a broadcast (nothing comes back)? Only on serial-line framing:
+    /// with Modbus TCP, unit 0 usually means the device itself.
+    fn broadcasts(&self, _unit: u8) -> bool {
+        false
+    }
+
     fn request(&mut self, unit: u8, pdu: &[u8]) -> Result<Vec<u8>>;
 }
 
@@ -141,6 +147,11 @@ impl Client {
         Self { transport, unit, sink: None, address_base: 0 }
     }
 
+    /// Writes are broadcast: no confirmation and no read-back are possible.
+    pub fn is_broadcast(&self) -> bool {
+        self.transport.broadcasts(self.unit)
+    }
+
     /// Converts a user address into a wire address.
     fn wire(&self, addr: u16) -> Result<u16> {
         addr.checked_sub(self.address_base)
@@ -155,7 +166,8 @@ impl Client {
         let (raw, result) = match resp {
             Ok(r) => {
                 let v = Self::validate(pdu, &r);
-                (Some(r.clone()), v.map(|_| r))
+                // after a broadcast nothing was received: do not log an answer
+                ((!self.transport.broadcasts(self.unit)).then(|| r.clone()), v.map(|_| r))
             }
             Err(e) => (None, Err(e)),
         };

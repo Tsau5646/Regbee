@@ -76,6 +76,7 @@ impl Hit {
                         addr_style: Default::default(),
                         unit: String::new(),
                         bits: false,
+                        bit: None,
                     });
                 }
             }

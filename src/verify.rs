@@ -37,6 +37,9 @@ pub struct Check {
     /// Show the value as bits (digital inputs/outputs packed in a register).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bits: bool,
+    /// With `bits`: the row follows this single bit of the value (0 = least significant).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit: Option<u8>,
 }
 
 fn default_zone() -> String {
@@ -64,6 +67,13 @@ pub struct CheckResult {
 impl Check {
     pub fn is_bit_zone(&self) -> bool {
         matches!(self.zone.as_str(), "coil" | "discrete")
+    }
+
+    /// The bit this row follows, if it is a single-bit row of an integer register.
+    pub fn single_bit(&self) -> Option<u8> {
+        let n = self.bit.filter(|_| self.bits && !self.is_bit_zone())?;
+        let (width, _) = crate::conv::int_layout(self.format)?;
+        ((n as u32) < width).then_some(n)
     }
 
     pub fn register_count(&self) -> Result<u16, String> {
@@ -95,6 +105,13 @@ pub fn run_check(c: &mut Client, ch: &Check) -> CheckResult {
         Ok(r) => r,
         Err(e) => return fail(vec![], None, format!("{} {e}", crate::prefs::tr("lecture impossible :", "read failed:"))),
     };
+    if let Some(n) = ch.single_bit() {
+        let Some(l) = crate::conv::logical_from_regs(&raw, ch.format, ch.order) else {
+            return fail(raw, None, crate::prefs::tr("pas assez de registres", "not enough registers").into());
+        };
+        let value = Some(((l >> n) & 1).to_string());
+        return CheckResult { name: ch.name.clone(), address: ch.address, raw, value, ok: true, detail: crate::prefs::tr("lisible", "readable").into() };
+    }
     let fmt = if ch.is_bit_zone() { DataFormat::U16 } else { ch.format };
     let v = match decode(&raw, fmt, ch.order) {
         Ok(v) => v,
@@ -179,6 +196,20 @@ mod tests {
         let plan: Plan = serde_json::from_str(r#"{"checks":[{"name":"a","address":1,"format":"f32","order":"cdab","scale":0.1}]}"#).unwrap();
         assert_eq!(plan.checks[0].order, ByteOrder::Cdab);
         assert!(serde_json::from_str::<Check>(r#"{"name":"t","address":3,"format":"u17"}"#).is_err());
+    }
+
+    #[test]
+    fn single_bit_row() {
+        let (mut c, _) = client();
+        // register 0 holds 215 = 0b1101_0111
+        for (bit, expected) in [(0, "1"), (3, "0"), (7, "1")] {
+            let r = run_check(&mut c, &check(&format!(r#"{{"name":"b","address":0,"format":"u16","bits":true,"bit":{bit}}}"#)));
+            assert_eq!(r.value.as_deref(), Some(expected), "bit {bit}");
+            assert_eq!(r.raw, vec![215]);
+        }
+        // a bit outside the value, or without the bits view, is ignored
+        assert_eq!(check(r#"{"name":"b","address":0,"format":"u16","bits":true,"bit":16}"#).single_bit(), None);
+        assert_eq!(check(r#"{"name":"b","address":0,"format":"u16","bit":3}"#).single_bit(), None);
     }
 
     #[test]
