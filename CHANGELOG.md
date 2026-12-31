@@ -20,9 +20,6 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - Buttons and fields in the small panels ("Select", "Groups") look like buttons and fields, and an arrow marks the buttons that open a panel.
 - An empty table and an empty project suggest the first steps.
 
-### Roadmap preview
-- View > "Roadmap preview (examples)", off by default: mock-ups of the official library, link diagnostics and field simulator. Made-up data, nothing is read, sent or saved.
-
 ## 0.3.0
 
 ### Device profiles

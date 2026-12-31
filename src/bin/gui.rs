@@ -51,8 +51,6 @@ mod profiles;
 mod trend;
 #[path = "../gui/system.rs"]
 mod system;
-#[path = "../gui/preview.rs"]
-mod preview;
 #[path = "../gui/menu.rs"]
 mod menu;
 use aqua::{AquaUi, Gel};
@@ -603,8 +601,6 @@ struct App {
     del_row: Option<(u64, usize)>,
     /// Read the registers after the row even without the live view (asked by a button).
     peek_ask: bool,
-    page: preview::Page,
-    preview: preview::State,
     /// Desktop settings (accent, dark), read again in a thread when the window gets the focus.
     desktop: Arc<Mutex<system::Desktop>>,
     os: style::Os,
@@ -714,8 +710,6 @@ impl App {
             side: None,
             peek_ask: false,
             del_row: None,
-            page: Default::default(),
-            preview: Default::default(),
             desktop: Arc::new(Mutex::new(system::read())),
             os: system::os(),
             look: None,
@@ -1993,10 +1987,6 @@ impl App {
             (Cmd::ResetWidths, _) => self.width_gen += 1,
             (Cmd::Look(th), _) => self.set_prefs(ctx, lang, th),
             (Cmd::Language(l), _) => self.set_prefs(ctx, l, theme),
-            (Cmd::Preview, _) => {
-                self.prefs.preview = !self.prefs.preview;
-                self.page = Default::default();
-            }
             (Cmd::ReadOnce, Some(id)) => self.start_live(ctx, id, true),
             (Cmd::Live, Some(_)) => self.toggle_live(ctx),
             (Cmd::WriteOff, Some(id)) => {
@@ -2021,7 +2011,7 @@ impl App {
             // these need a device
             (Cmd::Report | Cmd::ExportCsv | Cmd::ImportCsv | Cmd::DeleteDevice | Cmd::ReadOnce | Cmd::Live | Cmd::WriteOff, None) => {}
         }
-        if matches!(cmd, Cmd::Addresses(_) | Cmd::Mode(_) | Cmd::Column(_) | Cmd::ModeButtons | Cmd::HideEmpty | Cmd::Preview) {
+        if matches!(cmd, Cmd::Addresses(_) | Cmd::Mode(_) | Cmd::Column(_) | Cmd::ModeButtons | Cmd::HideEmpty) {
             self.prefs.save();
         }
     }
@@ -2100,7 +2090,7 @@ impl App {
             let pal = style::pal();
             for d in &self.project.devices {
                 let st = self.status_of(d.id);
-                let sel = self.selected == Some(d.id) && self.page == preview::Page::Device;
+                let sel = self.selected == Some(d.id);
                 let slot = ui.painter().add(egui::Shape::Noop);
                 let mut on_x = false;
                 let inner = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
@@ -2158,30 +2148,20 @@ impl App {
         });
         ui.separator();
         ui.spacing_mut().item_spacing.y = 4.0;
-        let lang = self.prefs.lang;
         let entry = |ui: &mut egui::Ui, on: bool, text: &str, right: &str| aqua::row_button(ui, on, text, right).clicked();
-        if self.prefs.preview {
-            for (p, version) in [(preview::Page::Library, "0.5"), (preview::Page::Diagnostic, "0.6"), (preview::Page::Simulator, "0.7")] {
-                if entry(ui, self.page == p, p.short(lang), &format!("{} {version}", tr("aperçu", "preview"))) {
-                    self.page = p;
-                }
-            }
-        } else {
-            if entry(ui, false, tr("Profils d'équipements", "Device profiles"), "") {
-                self.profiles.open();
-            }
-            if entry(ui, false, tr("Décodeur de trame", "Frame decoder"), "") {
-                self.hex_open = true;
-            }
-            if entry(ui, self.journal_open, tr("Journal des échanges", "Exchange log"), &shortcut_text(ctx, &SC_JOURNAL)) {
-                self.journal_open = !self.journal_open;
-            }
+        if entry(ui, false, tr("Profils d'équipements", "Device profiles"), "") {
+            self.profiles.open();
+        }
+        if entry(ui, false, tr("Décodeur de trame", "Frame decoder"), "") {
+            self.hex_open = true;
+        }
+        if entry(ui, self.journal_open, tr("Journal des échanges", "Exchange log"), &shortcut_text(ctx, &SC_JOURNAL)) {
+            self.journal_open = !self.journal_open;
         }
         if let Some(id) = del_dev {
             self.confirm = Some(Confirm::DeleteDevice(id));
         }
         if let Some(id) = pick {
-            self.page = preview::Page::Device;
             if self.selected != Some(id) {
                 self.selected = Some(id);
                 self.raw_dlg = None;
@@ -3850,7 +3830,7 @@ impl eframe::App for App {
         if self.raw_dlg.is_some_and(|(id, _)| Some(id) != self.selected) {
             self.raw_dlg = None;
         }
-        let shown = self.page == preview::Page::Device && self.selected.is_some() && (self.side == Some(Side::Link) || (self.side == Some(Side::Row) && self.raw_dlg.is_some()));
+        let shown = self.selected.is_some() && (self.side == Some(Side::Link) || (self.side == Some(Side::Row) && self.raw_dlg.is_some()));
         // on a small screen the side panel takes the place of the device list, not of the table
         let width = ui.available_width();
         let room = width >= 1160.0 || !shown;
@@ -3875,10 +3855,7 @@ impl eframe::App for App {
             // nothing shows the extra registers any more: stop reading them
             self.sync_peek(&ctx, None);
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin::symmetric(12, 10))).show(ui, |ui| match self.page {
-            preview::Page::Device => self.device_ui(ui, &ctx),
-            page => preview::show(ui, page, &mut self.preview, self.prefs.lang),
-        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin::symmetric(12, 10))).show(ui, |ui| self.device_ui(ui, &ctx));
         self.dialogs(&ctx);
         self.help_windows(&ctx);
         self.maybe_save(&ctx);

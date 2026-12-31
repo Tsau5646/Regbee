@@ -56,7 +56,6 @@ pub enum Cmd {
     ResetWidths,
     Look(Theme),
     Language(Lang),
-    Preview,
     ReadOnce,
     Live,
     WriteOff,
@@ -171,7 +170,6 @@ pub fn menus(p: &Prefs, s: &State, system: bool) -> Vec<Menu> {
     view.extend([(Theme::System, "Apparence : comme le système", "Appearance: same as the system"), (Theme::Light, "Apparence : claire", "Appearance: light"), (Theme::Dark, "Apparence : sombre", "Appearance: dark")].map(|(th, fr, en)| tick(p.theme == th, go(Cmd::Look(th), t(fr, en)))));
     view.push(Entry::Line);
     view.extend([(Lang::Fr, "Français"), (Lang::En, "English")].map(|(l, name)| tick(p.lang == l, go(Cmd::Language(l), name))));
-    view.extend([Entry::Line, tick(p.preview, go(Cmd::Preview, t("Aperçu de la feuille de route (exemples)", "Roadmap preview (examples)")))]);
     let device = vec![
         when(s.device, key(Cmd::ReadOnce, t("Lire une fois", "Read once"), crate::SC_READ)),
         when(s.device, key(Cmd::Live, if s.live { t("Arrêter la vue en direct", "Stop the live view") } else { t("Vue en direct", "Live view") }, crate::SC_LIVE)),
