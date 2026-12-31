@@ -101,7 +101,7 @@ Puis, dans la fenêtre de Regbee : **+ Ajouter**, Modbus TCP, `127.0.0.1`, port 
 | Des bits au lieu d'un nombre : tous, ou un seul bit par ligne | colonne **Bit** |
 | Scan de la table d'un appareil, avec suggestion de flottants | **+ Ajouter des lignes** › Scanner la table de l'appareil |
 | Formats : entiers 8–64 bits, float32/64, ASCII, hex ; 4 ordres d'octets (`ABCD` `CDAB` `BADC` `DCBA`) ; coefficient / décalage | colonnes Type, Taille, Ordre, Coef. |
-| Groupes colorés, lignes déplaçables, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, menu **Colonnes** |
+| Groupes colorés, lignes déplaçables, modes Simple / Expert / Perso | menu **Groupes**, poignée ⠿, boutons au-dessus de la table (masquables : menu **Affichage**) |
 | Comparaison avant / après | sélectionne des lignes, puis **Comparer avant / après** |
 | Écriture protégée (mot de déverrouillage « Regbee ») | **Lecture seule**, en haut de l'appareil |
 | Journal des trames | `⌘J` |

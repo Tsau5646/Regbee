@@ -9,13 +9,15 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 
 ### Redesigned window
 - The look follows the system: accent colour, light or dark, and control shapes of macOS, Windows or Linux. View menu: same as the system, light or dark. The former "Aqua" and "Graphite" choices become "same as the system" and "dark".
-- The table puts the name, value, unit and trend first. Fields look like plain text until hovered; only errors carry a mark.
+- The table puts the name, value, unit and trend first. In Simple mode, fields look like plain text until hovered; only errors carry a mark.
 - Clicking a row opens a panel on the right: value, trend, every reading of its registers, bits and settings. It replaces the readings window. Unlikely readings are greyed (a hint, not a verdict).
 - Outside the live view, the registers after the row are read only on request ("Also read the next registers").
 - The link card becomes one line of small cells, one per recent exchange; a click opens the "Link" panel.
 - One toolbar per device, which shows the selection tools when two or more rows are selected.
 - "Write" becomes "Read-only" / "Writing on", so the button always states the current mode.
-- Simple is the default mode for new installations; a mode already saved is kept.
+- Simple / Expert / Custom buttons stay visible above the table; the last choice is kept for the next start. They can be hidden (View menu or "Columns"). Simple is the default for new installations.
+- macOS: the menus are in the menu bar at the top of the screen, with the usual Regbee and Window menus.
+- Buttons and fields in the small panels ("Select", "Groups", "Columns") look like buttons and fields, and an arrow marks the buttons that open a panel.
 - An empty table and an empty project suggest the first steps.
 
 ### Roadmap preview

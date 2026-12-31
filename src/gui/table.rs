@@ -543,7 +543,10 @@ pub fn table_ui(ui: &mut egui::Ui, dev: &mut Device, o: &TableOpts) -> TableOut 
     let groups: Vec<Group> = dev.groups.clone();
 
     egui::ScrollArea::horizontal().auto_shrink([false, false]).show(&mut lui, |ui| {
-        crate::style::quiet_fields(ui);
+        if o.mode == UiMode::Simple {
+            // a table to read; the other modes are for settings: their fields show their frames
+            crate::style::quiet_fields(ui);
+        }
         ui.visuals_mut().widgets.noninteractive.bg_stroke.color = pal.line.gamma_multiply(0.45);
         let painter = ui.painter().clone();
         let accent = ui.visuals().selection.bg_fill;

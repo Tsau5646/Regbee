@@ -128,11 +128,14 @@ pub struct Prefs {
     /// Show the screens planned by the roadmap (examples only, nothing is sent).
     #[serde(default)]
     pub preview: bool,
+    /// Simple / Expert / Custom buttons above the table.
+    #[serde(default = "yes")]
+    pub mode_buttons: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lang: Lang::from_system(), theme: Theme::System, addr_mode: Default::default(), ui_mode: UiMode::Simple, custom_cols: Cols::default(), hide_empty: true, preview: false }
+        Prefs { lang: Lang::from_system(), theme: Theme::System, addr_mode: Default::default(), ui_mode: UiMode::Simple, custom_cols: Cols::default(), hide_empty: true, preview: false, mode_buttons: true }
     }
 }
 

@@ -25,6 +25,8 @@ sys-locale = "0.3"
 # macOS: keep Regbee windows from being merged into tabs
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
+# menu bar at the top of the screen
+muda = { version = "0.22", default-features = false, optional = true }
 
 # Windows: icon and version details in the .exe files (build.rs)
 [target.'cfg(windows)'.build-dependencies]
@@ -37,7 +39,7 @@ strip = true
 [features]
 default = []
 # Graphical app: cargo build --release --features gui
-gui = ["dep:eframe", "dep:rfd", "dep:egui_extras", "dep:egui_plot", "dep:objc2"]
+gui = ["dep:eframe", "dep:rfd", "dep:egui_extras", "dep:egui_plot", "dep:objc2", "dep:muda"]
 
 [[bin]]
 name = "regbee"

@@ -192,8 +192,21 @@ fn gel_color(c: Color32) -> Color32 {
     }
 }
 
+/// Tag of a small form opened by a button: its controls look like those of a window.
+const FORM: &str = "regbee_form";
+
 /// Inside a menu or a combo box: keep egui's widgets.
 fn plain(ui: &Ui) -> bool {
+    use egui::UiKind;
+    // the nearest container decides: a combo box opened from a form is a menu again
+    for s in ui.stack().iter() {
+        if s.tags().contains(FORM) {
+            return false;
+        }
+        if matches!(s.kind(), Some(UiKind::Popup | UiKind::Menu)) {
+            break;
+        }
+    }
     egui::containers::menu::is_in_menu(ui)
 }
 
@@ -314,30 +327,95 @@ fn focus_ring(resp: &Response) -> Option<Shape> {
     resp.has_focus().then(|| Shape::rect_stroke(resp.rect.expand(2.0), CornerRadius::same(p.r + 2), Stroke::new(2.0, p.accent), StrokeKind::Middle))
 }
 
-/// Selectable item (sidebar lists, tabs, exclusive choices), in place of `selectable_label`.
+/// Exclusive choice, in place of `selectable_label`: a button, tinted when it is the current one.
 pub fn choice<'a>(ui: &mut Ui, selected: bool, atoms: impl IntoAtoms<'a>) -> Response {
     if plain(ui) {
         return ui.selectable_label(selected, atoms);
     }
+    let p = super::style::pal();
+    let look = if selected { Look { fill: p.sel, border: p.accent } } else { Look::white() };
+    selectable(ui, selected, look, egui::Button::new(atoms))
+}
+
+/// Entry of a list of pages: no frame, the list itself shows what it is.
+pub fn list_item<'a>(ui: &mut Ui, selected: bool, atoms: impl IntoAtoms<'a>) -> Response {
+    let p = super::style::pal();
+    let none = Color32::TRANSPARENT;
+    selectable(ui, selected, Look { fill: if selected { p.sel } else { none }, border: none }, egui::Button::new(atoms))
+}
+
+/// Button over the whole width, text on the left and a note on the right (tools of the sidebar).
+pub fn row_button(ui: &mut Ui, selected: bool, text: &str, right: &str) -> Response {
+    let p = super::style::pal();
+    let look = if selected { Look { fill: p.sel, border: p.accent } } else { Look::white() };
+    let b = egui::Button::new(text).right_text(egui::RichText::new(right).small().color(p.mute)).min_size(vec2(ui.available_width(), 0.0));
+    selectable(ui, selected, look, b)
+}
+
+fn selectable(ui: &mut Ui, selected: bool, look: Look, b: egui::Button) -> Response {
+    let p = super::style::pal();
     let slot = ui.painter().add(Shape::Noop);
     let resp = ui
         .scope(|ui| {
             if selected {
-                ui.visuals_mut().override_text_color = Some(super::style::pal().accent);
+                ui.visuals_mut().override_text_color = Some(p.accent);
             }
-            ui.add(egui::Button::new(atoms).fill(Color32::TRANSPARENT).stroke(Stroke::NONE))
+            ui.add(b.fill(Color32::TRANSPARENT).stroke(Stroke::NONE))
         })
         .inner;
     if ui.is_rect_visible(resp.rect) {
-        let p = super::style::pal();
-        let mut shapes = Vec::new();
-        if selected || resp.hovered() {
-            shapes.push(Shape::rect_filled(resp.rect, CornerRadius::same(p.r), if selected { p.sel } else { p.widget_bg }));
+        let mut look = look;
+        if !selected && resp.is_pointer_button_down_on() {
+            look = Look::white().pressed();
+        } else if !selected && resp.hovered() {
+            look = Look { fill: Look::white().hovered().fill, ..look };
         }
+        let mut shapes = gel_shapes(resp.rect, p.r as f32, look);
         shapes.extend(focus_ring(&resp));
         ui.painter().set(slot, Shape::Vec(shapes));
     }
     resp
+}
+
+/// Joined buttons for one choice among a few, always visible: (value, text, explanation). True when
+/// the value changed.
+pub fn segments<V: PartialEq + Copy>(ui: &mut Ui, current: &mut V, options: &[(V, &str, &str)]) -> bool {
+    let p = super::style::pal();
+    let slot = ui.painter().add(Shape::Noop);
+    let mut changed = false;
+    let r = ui.allocate_ui_with_layout(vec2(0.0, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().button_padding.x = 9.0;
+        for (v, text, tip) in options {
+            let on = *current == *v;
+            let slot = ui.painter().add(Shape::Noop);
+            let resp = ui
+                .scope(|ui| {
+                    if on {
+                        ui.visuals_mut().override_text_color = Some(super::style::on(p.gel_accent));
+                    }
+                    ui.add(egui::Button::new(*text).fill(Color32::TRANSPARENT).stroke(Stroke::NONE).wrap_mode(egui::TextWrapMode::Extend))
+                })
+                .inner
+                .on_hover_text(*tip);
+            let mut shapes = Vec::new();
+            if on {
+                shapes.extend(gel_shapes(resp.rect, p.r as f32, Look::vivid(p.gel_accent)));
+            } else if resp.hovered() {
+                shapes.push(Shape::rect_filled(resp.rect, CornerRadius::same(p.r), p.btn_hover));
+            }
+            shapes.extend(focus_ring(&resp));
+            ui.painter().set(slot, Shape::Vec(shapes));
+            let (enabled, name) = (ui.is_enabled(), text.to_string());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, &name));
+            if resp.clicked() && !on {
+                *current = *v;
+                changed = true;
+            }
+        }
+    });
+    ui.painter().set(slot, Shape::Vec(gel_shapes(r.response.rect, p.r as f32, Look::white())));
+    changed
 }
 
 // ---------------------------------------------------------------- check boxes and radio buttons
@@ -482,6 +560,9 @@ pub fn toolbar_bg(ui: &Ui, top_to_bottom: bool) {
 
 /// Gel button that opens a menu; `config: None` keeps egui's menu settings.
 fn menu<'a, R>(ui: &mut Ui, atoms: impl IntoAtoms<'a>, config: Option<egui::containers::menu::MenuConfig>, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
+    // the arrow tells a button that opens something from one that acts at once
+    let mut atoms = atoms.into_atoms();
+    atoms.push_right(egui::RichText::new("▾").color(super::style::pal().mute));
     use egui::containers::menu::MenuButton;
     let with_config = |b: MenuButton<'a>| match config {
         Some(c) => b.config(c),
@@ -552,7 +633,16 @@ impl AquaUi for Ui {
     fn gel_popover<'a, R>(&mut self, atoms: impl IntoAtoms<'a>, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         // egui menus close on any click, even in a text field of the menu
         let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        menu(self, atoms, Some(config), add)
+        menu(self, atoms, Some(config), |ui| {
+            let form = egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(FORM));
+            ui.scope_builder(form, |ui| {
+                // menus take the frames off buttons and fields: put them back
+                let style = ui.ctx().global_style();
+                ui.set_style(style);
+                add(ui)
+            })
+            .inner
+        })
     }
     fn choice_value<'a, V: PartialEq>(&mut self, current: &mut V, value: V, atoms: impl IntoAtoms<'a>) -> Response {
         let mut resp = choice(self, *current == value, atoms);

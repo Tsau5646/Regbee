@@ -1,6 +1,5 @@
 //! Help window: table of contents on the left (with search), topic on the right, bilingual.
 
-use crate::aqua::AquaUi;
 use eframe::egui::{self, Color32, RichText};
 use regbee::prefs::Lang;
 
@@ -152,7 +151,7 @@ const SECTIONS: &[Sec] = &[
             B::H("Valeur affichée", "Displayed value"),
             B::Code("valeur = brut × coefficient + décalage\nexemple : brut 215, coef. 0,1, décalage −10  →  11,5"),
             B::P(
-                "La colonne « Brut » (modes Expert / Personnalisé) montre les registres tels qu'ils sont arrivés, en hexadécimal. Pour les lire autrement, clique sur la ligne, dans n'importe quel mode : le volet de droite donne toutes leurs interprétations (16, 32, 64 bits, ASCII) et leurs bits ; un clic sur une interprétation l'applique à la ligne. Celles en gris sont peu vraisemblables pour une mesure : c'est une aide, pas une certitude. En vue en direct, le volet lit jusqu'à 4 registres à partir de la ligne ; sinon, utilise « Lire aussi les registres suivants ».",
+                "La colonne « Brut » (modes Expert / Perso) montre les registres tels qu'ils sont arrivés, en hexadécimal. Pour les lire autrement, clique sur la ligne, dans n'importe quel mode : le volet de droite donne toutes leurs interprétations (16, 32, 64 bits, ASCII) et leurs bits ; un clic sur une interprétation l'applique à la ligne. Celles en gris sont peu vraisemblables pour une mesure : c'est une aide, pas une certitude. En vue en direct, le volet lit jusqu'à 4 registres à partir de la ligne ; sinon, utilise « Lire aussi les registres suivants ».",
                 "The “Raw” column (Expert / Custom modes) shows the registers exactly as they arrived, in hexadecimal. To read them another way, click the row, in any mode: the panel on the right gives all their interpretations (16, 32, 64 bits, ASCII) and their bits; a click on an interpretation applies it to the row. The greyed ones are unlikely for a measurement: a hint, not a certainty. In the live view the panel reads up to 4 registers from the row; otherwise use “Also read the next registers”.",
             ),
             B::Tip("Exemple : les deux registres 4210 0000 en Float32 ABCD valent 36,0.", "Example: the two registers 4210 0000 as Float32 ABCD equal 36.0."),
@@ -221,9 +220,10 @@ const SECTIONS: &[Sec] = &[
                 "With writing enabled, a click on a bit (or on a coil's value) asks for confirmation, then writes it.",
             ),
             B::H("Trois modes d'affichage", "Three display modes"),
-            B::Li("Simplifié (par défaut) : nom, valeur, tendance, adresse et format résumé. Les autres réglages d'une ligne sont dans son volet.", "Simple (default): name, value, trend, address and a short format. The other settings of a row are in its panel."),
+            B::Li("Simple (par défaut) : nom, valeur, tendance, adresse et format résumé. Les autres réglages d'une ligne sont dans son volet.", "Simple (default): name, value, trend, address and a short format. The other settings of a row are in its panel."),
             B::Li("Expert : toutes les colonnes (zone, coefficient, brut…).", "Expert: every column (zone, scale, raw…)."),
-            B::Li("Personnalisé : tu coches les colonnes que tu veux.", "Custom: you tick the columns you want."),
+            B::Li("Perso : tu coches les colonnes que tu veux, dans « Colonnes ».", "Custom: you tick the columns you want, in “Columns”."),
+            B::Li("Les trois boutons sont au-dessus de la table, à droite. Regbee garde ton dernier choix au démarrage suivant. Pour les masquer : Affichage › Boutons de mode au-dessus de la table.", "The three buttons are above the table, on the right. Regbee keeps your last choice for the next start. To hide them: View › Mode buttons above the table."),
             B::H("Projets", "Projects"),
             B::P(
                 "Fichier › Enregistrer le projet sous… écrit la liste d'appareils et leurs tables dans un fichier JSON ; Ouvrir un projet le recharge. Une sauvegarde automatique est aussi faite à chaque changement et rechargée au démarrage.",
@@ -430,7 +430,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, st: &mut HelpState, keys: &[(String, 
                 }
                 for &i in &visible {
                     let title = pick(lang, SECTIONS[i].title);
-                    if ui.choice_label(st.sel == i, title).clicked() {
+                    if crate::aqua::list_item(ui, st.sel == i, title).clicked() {
                         st.sel = i;
                     }
                 }

@@ -53,6 +53,8 @@ mod trend;
 mod system;
 #[path = "../gui/preview.rs"]
 mod preview;
+#[path = "../gui/menu.rs"]
+mod menu;
 use aqua::{AquaUi, Gel};
 
 fn green() -> Color32 {
@@ -556,6 +558,8 @@ struct DecodeSettings {
 }
 
 struct App {
+    #[cfg(target_os = "macos")]
+    menu_bar: Option<menu::native::MenuBar>,
     project: Project,
     project_file: Option<PathBuf>,
     dirty: bool,
@@ -664,6 +668,8 @@ impl App {
         add_conn.serial = ports.first().cloned().unwrap_or_default();
         let selected = project.devices.first().map(|d| d.id);
         Self {
+            #[cfg(target_os = "macos")]
+            menu_bar: None,
             project,
             project_file: None,
             dirty: false,
@@ -1929,193 +1935,89 @@ impl App {
     }
 
     // ------------------------------------------------------------ user interface
-    fn menu_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let lang = self.prefs.lang;
-        let t = |fr: &'static str, en: &'static str| lang.pick(fr, en);
-        let item = |ui: &mut egui::Ui, label: &str, sc: Option<&KeyboardShortcut>, enabled: bool| -> bool {
-            let mut b = Gel::new(label);
-            if let Some(sc) = sc {
-                b = b.shortcut_text(shortcut_text(&ctx, sc));
-            }
-            let r = ui.add_enabled(enabled, b).clicked();
-            if r {
-                ui.close();
-            }
-            r
+    fn menus(&self, system: bool) -> Vec<menu::Menu> {
+        let state = menu::State {
+            device: self.selected.is_some(),
+            any_device: !self.project.devices.is_empty(),
+            live: self.selected.is_some() && self.live.as_ref().is_some_and(|l| !l.once && Some(l.dev) == self.selected),
+            write_on: self.selected.is_some_and(|id| self.write_on.contains(&id)),
+            side_open: self.side_open,
+            journal: self.journal_open,
+            compare: !self.pins.is_empty() || self.snap.is_some(),
         };
-        let has_dev = self.selected.is_some();
-        egui::MenuBar::new().ui(ui, |ui| {
-            style::logo(ui, 20.0);
-            ui.label(RichText::new("Regbee").family(style::semibold()).size(14.0));
-            ui.add_space(6.0);
-            ui.menu_button(t("Fichier", "File"), |ui| {
-                if item(ui, t("Nouvel appareil…", "New device…"), Some(&SC_NEW), true) {
-                    self.add_open = true;
-                }
-                if item(ui, t("Scanner le réseau / le port série…", "Scan network / serial port…"), None, true) {
-                    self.scan_open = true;
-                }
-                ui.separator();
-                if item(ui, t("Nouveau projet (liste vide)", "New project (empty list)"), None, true) {
-                    self.confirm = Some(Confirm::NewProject);
-                }
-                if item(ui, t("Ouvrir un projet…", "Open a project…"), Some(&SC_OPEN), true) {
-                    self.open_project();
-                }
-                if item(ui, t("Enregistrer le projet sous…", "Save project as…"), Some(&SC_SAVE), true) {
-                    self.save_project_as();
-                }
-                ui.separator();
-                if item(ui, t("Exporter un rapport (CSV, JSON, texte)…", "Export a report (CSV, JSON, text)…"), Some(&SC_EXPORT), has_dev) {
-                    if let Some(id) = self.selected {
-                        self.export_report_for(id);
-                    }
-                }
-                if item(ui, t("Exporter la table de l'appareil (CSV)…", "Export the device table (CSV)…"), None, has_dev) {
-                    if let Some(id) = self.selected {
-                        self.export_csv_for(id);
-                    }
-                }
-                ui.separator();
-                let quit_text = if cfg!(windows) { "Alt+F4".to_string() } else { shortcut_text(&ctx, &SC_QUIT) };
-                if ui.add(Gel::new(t("Quitter", "Quit")).shortcut_text(quit_text)).clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-            ui.menu_button(t("Édition", "Edit"), |ui| {
-                if item(ui, t("Importer une table (CSV)…", "Import a table (CSV)…"), None, has_dev) {
-                    if let Some(id) = self.selected {
-                        self.import_csv_for(id);
-                    }
-                }
-                if item(ui, t("Supprimer l'appareil sélectionné", "Delete the selected device"), None, has_dev) {
-                    if let Some(id) = self.selected {
-                        self.confirm = Some(Confirm::DeleteDevice(id));
-                    }
-                }
-            });
-            ui.menu_button(t("Affichage", "View"), |ui| {
-                let side = self.side_open;
-                if ui.add(Gel::new(format!("{}{}", if side { "✓ " } else { "   " }, t("Liste des appareils", "Device list"))).shortcut_text(shortcut_text(&ctx, &SC_SIDE))).clicked() {
-                    self.side_open = !self.side_open;
-                    ui.close();
-                }
-                ui.separator();
-                ui.menu_button(t("Adresses", "Addresses"), |ui| {
-                    for (m, fr, en) in [
-                        (regbee::address::AddrMode::Auto, "Auto (devine)", "Auto (guess)"),
-                        (regbee::address::AddrMode::Decimal, "Décimal", "Decimal"),
-                        (regbee::address::AddrMode::Hex, "Hexadécimal (0x…)", "Hexadecimal (0x…)"),
-                        (regbee::address::AddrMode::Modicon, "Modicon (40001…)", "Modicon (40001…)"),
-                        (regbee::address::AddrMode::Modicon6, "Modicon 6 chiffres (400001…)", "Modicon 6 digits (400001…)"),
-                    ] {
-                        if ui.choice_label(self.prefs.addr_mode == m, t(fr, en)).clicked() {
-                            self.prefs.addr_mode = m;
-                            self.prefs.save();
-                            ui.close();
-                        }
-                    }
-                });
-                ui.menu_button(t("Mode du tableau", "Table mode"), |ui| {
-                    for (m, fr, en) in [(UiMode::Simple, "Simplifié", "Simple"), (UiMode::Expert, "Expert", "Expert"), (UiMode::Custom, "Personnalisé", "Custom")] {
-                        if ui.choice_label(self.prefs.ui_mode == m, t(fr, en)).clicked() {
-                            self.prefs.ui_mode = m;
-                            self.prefs.save();
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.choice_label(self.prefs.hide_empty, t("Masquer les colonnes vides", "Hide empty columns")).clicked() {
-                    self.prefs.hide_empty = !self.prefs.hide_empty;
-                    self.prefs.save();
-                    ui.close();
-                }
-                if ui.gel(t("Réinitialiser la largeur des colonnes", "Reset column widths")).clicked() {
-                    self.width_gen += 1;
-                    ui.close();
-                }
-                ui.separator();
-                let theme = self.prefs.theme;
-                for (th, fr, en) in [(Theme::System, "Apparence : comme le système", "Appearance: same as the system"), (Theme::Light, "Apparence : claire", "Appearance: light"), (Theme::Dark, "Apparence : sombre", "Appearance: dark")] {
-                    if ui.choice_label(theme == th, t(fr, en)).clicked() {
-                        self.set_prefs(&ctx, lang, th);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                for (l, name) in [(Lang::Fr, "Français"), (Lang::En, "English")] {
-                    if ui.choice_label(lang == l, name).clicked() {
-                        self.set_prefs(&ctx, l, theme);
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if ui.choice_label(self.prefs.preview, t("Aperçu de la feuille de route (exemples)", "Roadmap preview (examples)")).clicked() {
-                    self.prefs.preview = !self.prefs.preview;
-                    self.prefs.save();
-                    self.page = Default::default();
-                    ui.close();
-                }
-            });
-            ui.menu_button(t("Appareil", "Device"), |ui| {
-                if item(ui, t("Lire une fois", "Read once"), Some(&SC_READ), has_dev) {
-                    if let Some(id) = self.selected {
-                        self.start_live(&ctx, id, true);
-                    }
-                }
-                let live_here = self.selected.is_some() && self.live.as_ref().is_some_and(|l| !l.once && Some(l.dev) == self.selected);
-                if item(ui, if live_here { t("Arrêter la vue en direct", "Stop the live view") } else { t("Vue en direct", "Live view") }, Some(&SC_LIVE), has_dev) {
-                    self.toggle_live(&ctx);
-                }
-                let w_on = self.selected.is_some_and(|id| self.write_on.contains(&id));
-                if item(ui, t("Désactiver l'écriture pour cet appareil", "Disable writing for this device"), None, w_on) {
-                    if let Some(id) = self.selected {
-                        self.write_on.remove(&id);
-                        self.status = tr("Écriture désactivée", "Writing disabled").into();
-                    }
-                }
-                if item(ui, t("Vérifier tous les appareils", "Check all devices"), None, !self.project.devices.is_empty()) {
-                    self.ping_all(&ctx);
-                }
-            });
-            ui.menu_button(t("Outils", "Tools"), |ui| {
-                let label = format!("{}{}", if self.journal_open { "✓ " } else { "   " }, t("Journal des échanges", "Exchange log"));
-                if ui.add(Gel::new(label).shortcut_text(shortcut_text(&ctx, &SC_JOURNAL))).clicked() {
-                    self.journal_open = !self.journal_open;
-                    ui.close();
-                }
-                if item(ui, t("Comparer avant / après…", "Compare before / after…"), None, true) {
-                    self.cmp_open = true;
-                }
-                if item(ui, t("Vider la sélection de comparaison", "Clear comparison selection"), None, !self.pins.is_empty() || self.snap.is_some()) {
-                    self.pins.clear();
-                    self.snap = None;
-                }
-                ui.separator();
-                if item(ui, t("Décodeur de trame hexa", "Hex frame decoder"), None, true) {
-                    self.hex_open = true;
-                }
-                if item(ui, t("Profils d'équipements", "Device profiles"), None, true) {
-                    self.profiles.open();
-                }
-            });
-            ui.menu_button(t("Aide", "Help"), |ui| {
-                let help_text = shortcut_text(&ctx, &SC_HELP);
-                if ui.add(Gel::new(t("Documentation", "Documentation")).shortcut_text(help_text)).clicked() {
-                    self.help_open = true;
-                    self.help.focus_search = true;
-                    ui.close();
-                }
-                if item(ui, t("Raccourcis clavier", "Keyboard shortcuts"), Some(&SC_KEYS), true) {
-                    self.keys_open = true;
-                }
-                ui.separator();
-                if item(ui, t("À propos de Regbee", "About Regbee"), None, true) {
-                    self.about_open = true;
-                }
-            });
-        });
+        menu::menus(&self.prefs, &state, system)
+    }
+
+    fn menu_ui(&mut self, ui: &mut egui::Ui) {
+        let menus = self.menus(false);
+        let cmd = egui::MenuBar::new()
+            .ui(ui, |ui| {
+                style::logo(ui, 20.0);
+                ui.label(RichText::new("Regbee").family(style::semibold()).size(14.0));
+                ui.add_space(6.0);
+                menu::bar(ui, &menus)
+            })
+            .inner;
+        if let Some(cmd) = cmd {
+            let ctx = ui.ctx().clone();
+            self.run_menu(&ctx, cmd);
+        }
+    }
+
+    /// Does what a menu item says, wherever the menu is shown.
+    fn run_menu(&mut self, ctx: &egui::Context, cmd: menu::Cmd) {
+        use menu::Cmd;
+        let (lang, theme) = (self.prefs.lang, self.prefs.theme);
+        match (cmd, self.selected) {
+            (Cmd::NewDevice, _) => self.add_open = true,
+            (Cmd::Scan, _) => self.scan_open = true,
+            (Cmd::NewProject, _) => self.confirm = Some(Confirm::NewProject),
+            (Cmd::Open, _) => self.open_project(),
+            (Cmd::SaveAs, _) => self.save_project_as(),
+            (Cmd::Report, Some(id)) => self.export_report_for(id),
+            (Cmd::ExportCsv, Some(id)) => self.export_csv_for(id),
+            (Cmd::Quit, _) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            (Cmd::ImportCsv, Some(id)) => self.import_csv_for(id),
+            (Cmd::DeleteDevice, Some(id)) => self.confirm = Some(Confirm::DeleteDevice(id)),
+            (Cmd::DeviceList, _) => self.side_open = !self.side_open,
+            (Cmd::Addresses(m), _) => self.prefs.addr_mode = m,
+            (Cmd::Mode(m), _) => self.prefs.ui_mode = m,
+            (Cmd::ModeButtons, _) => self.prefs.mode_buttons = !self.prefs.mode_buttons,
+            (Cmd::HideEmpty, _) => self.prefs.hide_empty = !self.prefs.hide_empty,
+            (Cmd::ResetWidths, _) => self.width_gen += 1,
+            (Cmd::Look(th), _) => self.set_prefs(ctx, lang, th),
+            (Cmd::Language(l), _) => self.set_prefs(ctx, l, theme),
+            (Cmd::Preview, _) => {
+                self.prefs.preview = !self.prefs.preview;
+                self.page = Default::default();
+            }
+            (Cmd::ReadOnce, Some(id)) => self.start_live(ctx, id, true),
+            (Cmd::Live, Some(_)) => self.toggle_live(ctx),
+            (Cmd::WriteOff, Some(id)) => {
+                self.write_on.remove(&id);
+                self.status = tr("Écriture désactivée", "Writing disabled").into();
+            }
+            (Cmd::CheckAll, _) => self.ping_all(ctx),
+            (Cmd::Journal, _) => self.journal_open = !self.journal_open,
+            (Cmd::Compare, _) => self.cmp_open = true,
+            (Cmd::CompareClear, _) => {
+                self.pins.clear();
+                self.snap = None;
+            }
+            (Cmd::Decoder, _) => self.hex_open = true,
+            (Cmd::Profiles, _) => self.profiles.open(),
+            (Cmd::Help, _) => {
+                self.help_open = true;
+                self.help.focus_search = true;
+            }
+            (Cmd::Keys, _) => self.keys_open = true,
+            (Cmd::About, _) => self.about_open = true,
+            // these need a device
+            (Cmd::Report | Cmd::ExportCsv | Cmd::ImportCsv | Cmd::DeleteDevice | Cmd::ReadOnce | Cmd::Live | Cmd::WriteOff, None) => {}
+        }
+        if matches!(cmd, Cmd::Addresses(_) | Cmd::Mode(_) | Cmd::ModeButtons | Cmd::HideEmpty | Cmd::Preview) {
+            self.prefs.save();
+        }
     }
 
     /// Help windows (shortcuts, documentation, about).
@@ -2183,7 +2085,7 @@ impl App {
             }
         });
         ui.add_space(6.0);
-        let tools_h = 3.0 * (ui.spacing().interact_size.y + 2.0) + 14.0;
+        let tools_h = 3.0 * (ui.spacing().interact_size.y + 4.0) + 14.0;
         let list_h = (ui.available_height() - tools_h).max(60.0);
         let mut pick = None;
         let mut del_dev = None;
@@ -2249,16 +2151,9 @@ impl App {
             }
         });
         ui.separator();
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         let lang = self.prefs.lang;
-        let entry = |ui: &mut egui::Ui, on: bool, text: &str, right: &str| {
-            let r = ui.scope(|ui| {
-                ui.set_width(ui.available_width());
-                let b = egui::Button::selectable(on, text).right_text(RichText::new(right).small().color(grey())).min_size(egui::vec2(ui.available_width(), 0.0));
-                ui.add(b)
-            });
-            r.inner.clicked()
-        };
+        let entry = |ui: &mut egui::Ui, on: bool, text: &str, right: &str| aqua::row_button(ui, on, text, right).clicked();
         if self.prefs.preview {
             for (p, version) in [(preview::Page::Library, "0.4"), (preview::Page::Diagnostic, "0.5"), (preview::Page::Simulator, "0.6")] {
                 if entry(ui, self.page == p, p.short(lang), &format!("{} {version}", tr("aperçu", "preview"))) {
@@ -2439,39 +2334,48 @@ impl App {
             let on = self.side == Some(Side::Link);
             let slot = ui.painter().add(egui::Shape::Noop);
             let line = ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = 20.0;
-                ui.add_space(6.0);
-                let quiet = |ui: &mut egui::Ui, t: String, c: Color32| {
-                    ui.add(egui::Label::new(RichText::new(t).color(c)).selectable(false).truncate());
-                };
-                if bad > 0 {
-                    style::status_icon(ui, "✘", red());
-                    quiet(ui, format!("{bad} {}", tr("réglage(s) à corriger", "setting(s) to fix")), red());
-                } else if warn > 0 {
-                    style::status_icon(ui, "!", orange());
-                    quiet(ui, format!("{warn} {}", tr("réglage(s) à vérifier", "setting(s) to check")), orange());
-                }
-                let rt = self.rt.get(&id);
-                if let Some(d) = rt.map(|r| &r.diag).filter(|d| !d.win.is_empty()) {
-                    quality_cells(ui, d, 8.0);
-                    if d.n_avg > 0 {
-                        quiet(ui, fmt_ms(d.last_avg_ms), grey());
-                    }
-                    if d.unstable() {
-                        quiet(ui, format!("{} {} {} {}", tr("liaison instable :", "unstable link:"), d.fails(), tr("échecs sur", "failures out of"), d.win.len()), red());
-                    }
-                }
-                match rt.and_then(|r| r.error.clone()) {
-                    Some(e) => quiet(ui, e, red()),
-                    None if st == Status::Online => quiet(ui, dev.conn.label(), grey()),
-                    None => {
-                        let (t, c) = self.link_summary();
-                        quiet(ui, t, c);
-                    }
-                }
-                ui.label(RichText::new(if on { "▾" } else { "▸" }).color(pal.accent));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // how the last reading went
+                    self.reading_ui(ui, id, dev.table.len(), live_here);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().interact_size.y = 20.0;
+                        ui.add_space(6.0);
+                        let quiet = |ui: &mut egui::Ui, t: String, c: Color32| {
+                            ui.add(egui::Label::new(RichText::new(t).color(c)).selectable(false).truncate());
+                        };
+                        if bad > 0 {
+                            style::status_icon(ui, "✘", red());
+                            quiet(ui, format!("{bad} {}", tr("réglage(s) à corriger", "setting(s) to fix")), red());
+                        } else if warn > 0 {
+                            style::status_icon(ui, "!", orange());
+                            quiet(ui, format!("{warn} {}", tr("réglage(s) à vérifier", "setting(s) to check")), orange());
+                        }
+                        let rt = self.rt.get(&id);
+                        if let Some(d) = rt.map(|r| &r.diag).filter(|d| !d.win.is_empty()) {
+                            quality_cells(ui, d, 8.0);
+                            if d.n_avg > 0 {
+                                quiet(ui, fmt_ms(d.last_avg_ms), grey());
+                            }
+                            if d.unstable() {
+                                quiet(ui, format!("{} {} {} {}", tr("liaison instable :", "unstable link:"), d.fails(), tr("échecs sur", "failures out of"), d.win.len()), red());
+                            }
+                        }
+                        match rt.and_then(|r| r.error.clone()) {
+                            Some(e) => quiet(ui, e, red()),
+                            None if st == Status::Online => quiet(ui, dev.conn.label(), grey()),
+                            None => {
+                                let (t, c) = self.link_summary();
+                                quiet(ui, t, c);
+                            }
+                        }
+                        ui.label(RichText::new(if on { "▾" } else { "▸" }).color(pal.accent));
+                        ui.min_rect()
+                    })
+                    .inner
+                })
+                .inner
             });
-            let rect = line.response.rect;
+            let rect = line.inner;
             let r = ui.interact(rect, ui.scope_id().with("link_line"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Réglages et état de la liaison", "Link settings and status"));
             if r.hovered() || on {
                 ui.painter().set(slot, egui::Shape::rect_filled(rect, pal.r, pal.widget_bg));
@@ -2514,6 +2418,7 @@ impl App {
         let picked = self.sel.rows.len();
         let mut adding = false;
         let (cols, hidden) = table::resolve_cols(self.prefs.ui_mode, &self.prefs.custom_cols, self.prefs.hide_empty, &dev, res);
+        let mut modes_below = false;
         // One bar: the tools of the table, or those of the selected rows
         ui.horizontal(|ui| {
             if picked < 2 {
@@ -2637,22 +2542,19 @@ impl App {
                     undo = true;
                 }
             }
-            // how the last reading went
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let ko = res.iter().filter(|r| !r.ok).count();
-                if let Some(t) = self.rt.get(&id).and_then(|r| r.last).filter(|_| !live_here && !res.is_empty()) {
-                    ui.add(egui::Label::new(RichText::new(format!("{} {}", tr("lue", "read"), ago(t.elapsed().as_secs()))).color(grey())).truncate());
+            if self.prefs.mode_buttons {
+                let w = ui.data(|d| d.get_temp::<f32>(egui::Id::unique("modes_w"))).unwrap_or(180.0);
+                modes_below = ui.available_width() < w;
+                if !modes_below {
+                    ui.add_space(ui.available_width() - w);
+                    self.modes_ui(ui);
                 }
-                if ko > 0 {
-                    ui.label(RichText::new(format!("{ko} {}", tr("en erreur", "in error"))).color(red()));
-                    style::status_icon(ui, "✘", red());
-                }
-                if ui.available_width() > 76.0 {
-                    ui.add(egui::Label::new(RichText::new(format!("{} {}", dev.table.len(), tr("ligne(s)", "row(s)"))).color(grey())).truncate());
-                }
-            });
+            }
         });
+        if modes_below {
+            // a narrow window: a line of their own rather than cut off
+            ui.horizontal(|ui| self.modes_ui(ui));
+        }
 
         // Table
         let before = orig.table.clone();
@@ -2834,16 +2736,20 @@ impl App {
         });
     }
 
+    fn modes_ui(&mut self, ui: &mut egui::Ui) {
+        let r = ui.scope(|ui| mode_buttons(ui, &mut self.prefs.ui_mode, self.prefs.lang));
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("modes_w"), r.response.rect.width()));
+        if r.inner {
+            self.prefs.save();
+        }
+    }
+
     /// What the table shows: mode, columns, notation of the addresses.
     fn columns_menu(&mut self, ui: &mut egui::Ui, hidden: &[&'static str]) {
         let lang = self.prefs.lang;
         ui.gel_popover(lang.pick("Colonnes", "Columns"), |ui| {
             let mut changed = false;
-            ui.horizontal(|ui| {
-                for (m, fr, en) in [(UiMode::Simple, "Simplifié", "Simple"), (UiMode::Expert, "Expert", "Expert"), (UiMode::Custom, "Personnalisé", "Custom")] {
-                    changed |= ui.choice_value(&mut self.prefs.ui_mode, m, lang.pick(fr, en)).changed();
-                }
-            });
+            changed |= mode_buttons(ui, &mut self.prefs.ui_mode, lang);
             if self.prefs.ui_mode == UiMode::Custom {
                 let cc = &mut self.prefs.custom_cols;
                 for (flag, fr, en) in [(&mut cc.unit, "Unité à part", "Unit on its own"), (&mut cc.trend, "Tendance", "Trend"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.zone, "Zone", "Zone"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef. et décalage", "Scale and offset"), (&mut cc.group, "Groupe", "Group"), (&mut cc.raw, "Brut", "Raw")] {
@@ -2852,6 +2758,7 @@ impl App {
             }
             ui.separator();
             changed |= ui.gel_check(&mut self.prefs.hide_empty, lang.pick("Masquer les colonnes vides", "Hide empty columns")).changed();
+            changed |= ui.gel_check(&mut self.prefs.mode_buttons, lang.pick("Boutons de mode au-dessus de la table", "Mode buttons above the table")).changed();
             if !hidden.is_empty() {
                 let names: Vec<&str> = hidden.iter().map(|k| table::col_name(k, lang)).collect();
                 ui.label(RichText::new(format!("{} {}", lang.pick("Masquées :", "Hidden:"), names.join(", "))).color(grey()).small());
@@ -2860,6 +2767,23 @@ impl App {
                 self.prefs.save();
             }
         });
+    }
+
+    /// Number of rows, errors and age of the last reading (right to left).
+    fn reading_ui(&self, ui: &mut egui::Ui, id: u64, rows: usize, live: bool) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let rt = self.rt.get(&id);
+        let res = rt.map_or(&[][..], |r| &r.results);
+        let ko = res.iter().filter(|r| !r.ok).count();
+        if ko > 0 {
+            ui.label(RichText::new(format!("{ko} {}", tr("en erreur", "in error"))).color(red()));
+            style::status_icon(ui, "✘", red());
+        }
+        let mut text = format!("{rows} {}", tr("ligne(s)", "row(s)"));
+        if let Some(t) = rt.and_then(|r| r.last).filter(|_| !live && !res.is_empty()) {
+            text = format!("{text}, {} {}", tr("lues", "read"), ago(t.elapsed().as_secs()));
+        }
+        ui.label(RichText::new(text).color(grey()));
     }
 
     /// Table without rows: the ways to fill it, the most useful in front of an unknown device first.
@@ -3583,6 +3507,12 @@ fn shortcut_text(ctx: &egui::Context, sc: &KeyboardShortcut) -> String {
     ctx.format_shortcut(sc).replace("Slash", "/")
 }
 
+/// Simple / Expert / Custom, side by side; true when the choice changed.
+fn mode_buttons(ui: &mut egui::Ui, mode: &mut UiMode, lang: Lang) -> bool {
+    let options = menu::MODES.map(|(m, fr, en, tip_fr, tip_en)| (m, lang.pick(fr, en), lang.pick(tip_fr, tip_en)));
+    aqua::segments(ui, mode, &options)
+}
+
 /// "12 s ago", in the UI language.
 fn ago(secs: u64) -> String {
     tr("il y a {} s", "{} s ago").replace("{}", &secs.to_string())
@@ -3891,6 +3821,20 @@ fn all_formats(ui: &mut egui::Ui, regs: &[u16], st: &DecodeSettings) {
 }
 
 impl eframe::App for App {
+    /// Also called while the window is minimised: the macOS menus stay available then.
+    #[cfg(target_os = "macos")]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        regbee::prefs::set_lang(self.prefs.lang);
+        let menus = self.menus(true);
+        let cmds = self.menu_bar.get_or_insert_with(|| menu::native::MenuBar::new(ctx)).sync(&menus, self.prefs.lang);
+        for cmd in cmds {
+            if cmd != menu::Cmd::Quit && ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            self.run_menu(ctx, cmd);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         regbee::prefs::set_lang(self.prefs.lang);
         let ctx = ui.ctx().clone();
@@ -3902,10 +3846,13 @@ impl eframe::App for App {
         }
         self.handle_shortcuts(&ctx);
         self.apply_theme(&ctx);
-        egui::Panel::top("menu").show(ui, |ui| {
-            aqua::toolbar_bg(ui, true);
-            self.menu_ui(ui)
-        });
+        // on macOS the menus are at the top of the screen, like those of every app
+        if !cfg!(target_os = "macos") {
+            egui::Panel::top("menu").show(ui, |ui| {
+                aqua::toolbar_bg(ui, true);
+                self.menu_ui(ui)
+            });
+        }
         let pal = style::pal();
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 4)))
