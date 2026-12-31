@@ -5,7 +5,7 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - MINOR: new features and reworked ones.
 - PATCH: fixes and reliability only, nothing new.
 
-## Unreleased
+## 0.4.0 (unreleased)
 
 ### Redesigned window
 - The look follows the system: accent colour, light or dark, and control shapes of macOS, Windows or Linux. View menu: same as the system, light or dark. The former "Aqua" and "Graphite" choices become "same as the system" and "dark".

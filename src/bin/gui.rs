@@ -2161,7 +2161,7 @@ impl App {
         let lang = self.prefs.lang;
         let entry = |ui: &mut egui::Ui, on: bool, text: &str, right: &str| aqua::row_button(ui, on, text, right).clicked();
         if self.prefs.preview {
-            for (p, version) in [(preview::Page::Library, "0.4"), (preview::Page::Diagnostic, "0.5"), (preview::Page::Simulator, "0.6")] {
+            for (p, version) in [(preview::Page::Library, "0.5"), (preview::Page::Diagnostic, "0.6"), (preview::Page::Simulator, "0.7")] {
                 if entry(ui, self.page == p, p.short(lang), &format!("{} {version}", tr("aperçu", "preview"))) {
                     self.page = p;
                 }

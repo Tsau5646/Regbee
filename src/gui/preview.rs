@@ -1,4 +1,4 @@
-//! Screens planned by the roadmap: library (0.4), link diagnostics (0.5), simulator (0.6).
+//! Screens planned by the roadmap: library (0.5), link diagnostics (0.6), simulator (0.7).
 //! They show where these features would live, with made-up examples: nothing is read, sent or
 //! saved. Hidden unless "Roadmap preview" is ticked in the View menu. Each one is meant to be
 //! replaced by the real screen.
@@ -36,9 +36,9 @@ impl Page {
     fn version(self) -> &'static str {
         match self {
             Page::Device => "",
-            Page::Library => "0.4.0",
-            Page::Diagnostic => "0.5.0",
-            Page::Simulator => "0.6.0",
+            Page::Library => "0.5.0",
+            Page::Diagnostic => "0.6.0",
+            Page::Simulator => "0.7.0",
         }
     }
 }
