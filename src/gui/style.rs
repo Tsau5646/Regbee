@@ -1,16 +1,23 @@
-//! Window look: Aqua (light) and Graphite (dark) palettes, Inter font, corner radii and spacing,
-//! vector logo. The gel effects are in `aqua.rs`.
+//! Window look. The shapes, greys and accent follow the system (macOS, Windows, Linux; light or
+//! dark); what stays the same everywhere is Regbee's own: Inter, the logo, and the honeycomb cell
+//! used for every status. The widgets are in `aqua.rs`.
 
 use eframe::egui::{self, epaint::Shadow, pos2, vec2, Align2, Color32, CornerRadius, FontData, FontFamily, FontId, Rect, RichText, Stroke, TextStyle, Theme};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-/// Colours of one appearance: base colours (`bg`, `surface`, …) plus the Aqua-specific ones
-/// (toolbars, list headers, neutral gels).
-#[derive(Clone, Copy)]
+/// System whose habits the look follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Os {
+    Mac,
+    Windows,
+    Linux,
+}
+
+/// Colours and shapes in use.
+#[derive(Clone, Copy, PartialEq)]
 pub struct Pal {
-    /// Dark appearance (Graphite).
+    pub os: Os,
     pub dark: bool,
     pub bg: Color32,
     pub surface: Color32,
@@ -19,6 +26,7 @@ pub struct Pal {
     pub line: Color32,
     pub ink: Color32,
     pub mute: Color32,
+    /// Accent for text and thin lines (readable on `surface`).
     pub accent: Color32,
     pub on_accent: Color32,
     pub ok: Color32,
@@ -30,91 +38,135 @@ pub struct Pal {
     pub window: Color32,
     /// Alternate list rows.
     pub stripe: Color32,
-    /// Toolbars (menus, status): top, bottom, separator line.
-    pub chrome: (Color32, Color32, Color32),
-    /// List header: top, bottom, line under the header.
-    pub list_head: (Color32, Color32, Color32),
-    /// List frame.
-    pub frame: Color32,
-    /// Line between the sidebar and the content.
-    pub side_line: Color32,
+    /// Menu bar and status bar.
+    pub chrome: Color32,
     /// Text field border.
     pub field_line: Color32,
     /// Background of non-interactive elements (separators, frames).
     pub widget_bg: Color32,
-    /// Neutral gel of ordinary buttons: (top, below the top), (below the edge, bottom), border.
-    pub gel_top: (Color32, Color32),
-    pub gel_bottom: (Color32, Color32),
-    pub gel_border: Color32,
-    /// Recessed track (progress bar).
-    pub track: (Color32, Color32, Color32),
-    /// Check mark and dot of checked boxes and radio buttons.
-    pub mark: Color32,
-    /// Coloured gels: accent (default button), green (start), red (stop, danger), orange (pause,
-    /// compare).
+    /// Ordinary button: fill, fill under the pointer, border.
+    pub btn: Color32,
+    pub btn_hover: Color32,
+    pub btn_border: Color32,
+    /// Track of the progress bar.
+    pub track: Color32,
+    /// Coloured fills: accent (default button), green (bits at 1), red (stop, danger), orange
+    /// (pause, compare).
     pub gel_accent: Color32,
     pub gel_go: Color32,
     pub gel_stop: Color32,
     pub gel_wait: Color32,
+    /// Corner radius of buttons and fields, then of panels and cards.
+    pub r: u8,
+    pub r_card: u8,
+    /// Height of buttons and fields.
+    pub h: f32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// Aqua (light): glossy controls on neutral, light backgrounds; blue only for the accent.
-pub const AQUA: Pal = Pal {
-    dark: false,
-    bg: rgb(0xF6F6F7), surface: rgb(0xFFFFFF), head: rgb(0xEEEEF0), line: rgb(0xD9D9DD), ink: rgb(0x16161A), mute: rgb(0x6A6A72),
-    accent: rgb(0x2B6CD0), on_accent: rgb(0xFFFFFF), ok: rgb(0x1E7F2E), warn: rgb(0xB26200), bad: rgb(0xC42222), info: rgb(0x2464C2), sel: rgb(0xE3ECFA),
-    window: rgb(0xF6F6F7), stripe: rgb(0xF7F7F9),
-    chrome: (rgb(0xFAFAFB), rgb(0xF0F0F2), rgb(0xD6D6DA)),
-    list_head: (rgb(0xFFFFFF), rgb(0xF5F5F7), rgb(0xDDDDE1)),
-    frame: rgb(0xD6D6DA), side_line: rgb(0xDCDCE0), field_line: rgb(0xC6C6CC), widget_bg: rgb(0xF1F1F3),
-    gel_top: (rgb(0xFFFFFF), rgb(0xF8F8F9)), gel_bottom: (rgb(0xEEEEF0), rgb(0xFBFBFC)), gel_border: rgb(0xB4B4BA),
-    track: (rgb(0xE4E4E8), rgb(0xFBFBFC), rgb(0xC4C4CA)),
-    mark: rgb(0x10243F),
-    gel_accent: rgb(0x3A8AE6), gel_go: rgb(0x34A853), gel_stop: rgb(0xD83B3B), gel_wait: rgb(0xEE8A1C),
-};
+/// Blue of the logo: the accent when the system has none to offer.
+const REGBEE_BLUE: Color32 = rgb(0x1D4ED8);
 
-/// Graphite: dark appearance, charcoal grey, steel-grey gels.
-pub const GRAPHITE: Pal = Pal {
-    dark: true,
-    bg: rgb(0x2A2B2E), surface: rgb(0x1E1F22), head: rgb(0x303236), line: rgb(0x45474C), ink: rgb(0xE6E7EA), mute: rgb(0x9CA1A9),
-    accent: rgb(0x9DB6D6), on_accent: rgb(0xFFFFFF), ok: rgb(0x5BC46F), warn: rgb(0xECA444), bad: rgb(0xF07070), info: rgb(0x8FB3DE), sel: rgb(0x3A4250),
-    window: rgb(0x2F3033), stripe: rgb(0x26272A),
-    chrome: (rgb(0x4A4C51), rgb(0x35373B), rgb(0x141517)),
-    list_head: (rgb(0x3C3E43), rgb(0x2F3135), rgb(0x141517)),
-    frame: rgb(0x141517), side_line: rgb(0x141517), field_line: rgb(0x5A5D63), widget_bg: rgb(0x333539),
-    gel_top: (rgb(0x6C6F75), rgb(0x56595F)), gel_bottom: (rgb(0x46494E), rgb(0x5A5D63)), gel_border: rgb(0x16171A),
-    track: (rgb(0x16171A), rgb(0x34363A), rgb(0x101113)),
-    mark: rgb(0xFFFFFF),
-    gel_accent: rgb(0x6E8299), gel_go: rgb(0x2F8F48), gel_stop: rgb(0xB83838), gel_wait: rgb(0xC77A1E),
-};
+/// Relative luminance (WCAG).
+fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
 
-static GRAPHITE_ON: AtomicBool = AtomicBool::new(false);
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
 
-pub fn pal() -> Pal {
-    if GRAPHITE_ON.load(Ordering::Relaxed) {
-        GRAPHITE
-    } else {
-        AQUA
+/// White or near-black text, whichever reads better on `fill` (white wins as soon as it is good
+/// enough: it is what people expect on a coloured button).
+pub fn on(fill: Color32) -> Color32 {
+    if contrast(fill, Color32::WHITE) >= 3.4 { Color32::WHITE } else { rgb(0x14161A) }
+}
+
+/// Moves `c` towards black or white until it can be read as text on `bg`.
+fn readable(c: Color32, bg: Color32, dark: bool) -> Color32 {
+    let to = if dark { Color32::WHITE } else { Color32::BLACK };
+    (0..=20).map(|k| c.lerp_to_gamma(to, k as f32 * 0.04)).find(|x| contrast(*x, bg) >= 4.6).unwrap_or(to)
+}
+
+/// Palette for a system, an appearance and an accent colour.
+pub fn palette(os: Os, dark: bool, accent: Option<[u8; 3]>) -> Pal {
+    let raw = accent.map(|[r, g, b]| Color32::from_rgb(r, g, b)).unwrap_or(if dark { rgb(0x4C7DF0) } else { REGBEE_BLUE });
+    // greys of each system: background, surface, sidebar, line
+    let (bg, surface, head, line) = match (os, dark) {
+        (Os::Mac, false) => (rgb(0xF5F5F7), rgb(0xFFFFFF), rgb(0xE9E9EC), rgb(0xD8D8DC)),
+        (Os::Mac, true) => (rgb(0x28282A), rgb(0x1E1E20), rgb(0x323235), rgb(0x434346)),
+        (Os::Windows, false) => (rgb(0xF9F9F9), rgb(0xFFFFFF), rgb(0xF0F2F5), rgb(0xE1E3E6)),
+        (Os::Windows, true) => (rgb(0x272727), rgb(0x2E2E2E), rgb(0x202020), rgb(0x3D3D3D)),
+        (Os::Linux, false) => (rgb(0xFAFAFB), rgb(0xFFFFFF), rgb(0xEBEBED), rgb(0xDADADE)),
+        (Os::Linux, true) => (rgb(0x222226), rgb(0x1D1D20), rgb(0x2E2E32), rgb(0x3E3E44)),
+    };
+    let (ink, mute) = if dark { (rgb(0xECECEE), rgb(0xA6A7AD)) } else { (rgb(0x1B1C20), rgb(0x62646C)) };
+    let over = |k: f32| bg.lerp_to_gamma(ink, k);
+    let (btn, btn_hover, btn_border) = match (os, dark) {
+        // libadwaita: filled, no border
+        (Os::Linux, _) => (over(0.09), over(0.15), Color32::TRANSPARENT),
+        (_, false) => (rgb(0xFFFFFF), over(0.04), over(0.18)),
+        (Os::Mac, true) => (rgb(0x5A5A5E), rgb(0x68686C), rgb(0x3A3A3D)),
+        (Os::Windows, true) => (rgb(0x373737), rgb(0x3F3F3F), rgb(0x4A4A4A)),
+    };
+    let (r, r_card, h) = match os {
+        Os::Mac => (6, 10, 24.0),
+        Os::Windows => (4, 8, 28.0),
+        Os::Linux => (8, 12, 28.0),
+    };
+    let text = |light: u32, night: u32| readable(rgb(if dark { night } else { light }), surface, dark);
+    Pal {
+        os, dark, bg, surface, head, line, ink, mute,
+        accent: readable(raw, surface, dark),
+        on_accent: on(raw),
+        ok: text(0x1E7F2E, 0x5BC46F),
+        warn: text(0x9A5B00, 0xECA444),
+        bad: text(0xC42222, 0xF58080),
+        info: text(0x2464C2, 0x8FB3DE),
+        sel: surface.lerp_to_gamma(raw, if dark { 0.30 } else { 0.12 }),
+        window: bg,
+        stripe: surface.lerp_to_gamma(ink, 0.022),
+        chrome: if os == Os::Windows { head } else { bg },
+        field_line: over(0.20),
+        widget_bg: over(0.04),
+        btn, btn_hover, btn_border,
+        track: over(0.12),
+        gel_accent: raw,
+        gel_go: if dark { rgb(0x2F8F48) } else { rgb(0x2A8C43) },
+        gel_stop: rgb(0xC93434),
+        gel_wait: rgb(0xB96A0A),
+        r, r_card, h,
     }
 }
 
-/// Base colour of the accent gels (default buttons, checked boxes, progress bar): lighter than
-/// the text accent so the highlight has depth.
+static PAL: RwLock<Option<Pal>> = RwLock::new(None);
+
+pub fn pal() -> Pal {
+    PAL.read().ok().and_then(|p| *p).unwrap_or_else(|| palette(Os::Linux, false, None))
+}
+
+/// Fill of the default buttons, checked boxes and progress bar.
 pub fn gel_accent() -> Color32 {
     pal().gel_accent
 }
 
-/// Applies Aqua (light) or Graphite (dark).
-pub fn apply(ctx: &egui::Context, graphite: bool) {
-    GRAPHITE_ON.store(graphite, Ordering::Relaxed);
-    let p = pal();
+/// Puts a palette in use. `follow`: the system decides between light and dark, so windows keep
+/// being told when it changes.
+pub fn apply(ctx: &egui::Context, p: Pal, follow: bool) {
+    if let Ok(mut cur) = PAL.write() {
+        *cur = Some(p);
+    }
     ctx.set_style_of(Theme::Light, style(p));
     ctx.set_style_of(Theme::Dark, style(p));
-    ctx.set_theme(if p.dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
+    ctx.set_theme(if follow { egui::ThemePreference::System } else if p.dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
 }
 
 pub fn ok() -> Color32 {
@@ -137,15 +189,14 @@ pub fn semibold() -> FontFamily {
 
 fn visuals(p: Pal) -> egui::Visuals {
     let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    let r4 = CornerRadius::same(4);
-    let gel = p.gel_accent;
+    let r = CornerRadius::same(p.r);
     let (shadow_win, shadow_pop) = if p.dark { (140, 120) } else { (40, 32) };
     v.override_text_color = None;
     v.panel_fill = p.bg;
     v.window_fill = p.window;
-    v.window_stroke = Stroke::new(1.0, if p.dark { rgb(0x101113) } else { rgb(0xC8C8CE) });
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_stroke = Stroke::new(1.0, p.line);
+    v.window_corner_radius = CornerRadius::same(p.r_card);
+    v.menu_corner_radius = CornerRadius::same(p.r_card);
     v.window_shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(shadow_win) };
     v.popup_shadow = Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(shadow_pop) };
     v.faint_bg_color = p.stripe;
@@ -154,57 +205,53 @@ fn visuals(p: Pal) -> egui::Visuals {
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.bad;
     // text selection and the chosen entry of combo boxes
-    v.selection.bg_fill = if p.dark { gel.lerp_to_gamma(Color32::BLACK, 0.35) } else { p.accent.lerp_to_gamma(Color32::WHITE, 0.62) };
+    v.selection.bg_fill = p.surface.lerp_to_gamma(p.gel_accent, if p.dark { 0.55 } else { 0.28 });
     v.selection.stroke = Stroke::new(1.0, p.ink);
     v.slider_trailing_fill = true;
     v.text_cursor.stroke = Stroke::new(1.5, p.ink);
 
-    let field = Stroke::new(1.0, p.field_line);
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.widget_bg;
     w.noninteractive.weak_bg_fill = p.widget_bg;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, p.ink);
-    w.noninteractive.corner_radius = r4;
-
-    // `bg_fill` is mostly used by the scroll bar handle: accent gel
-    w.inactive.bg_fill = gel.lerp_to_gamma(Color32::WHITE, 0.15);
+    // `bg_fill` is mostly used by the scroll bar handle
+    w.inactive.bg_fill = p.surface.lerp_to_gamma(p.ink, 0.28);
     w.inactive.weak_bg_fill = p.surface; // combo boxes, numeric fields
-    w.inactive.bg_stroke = field;
-    w.inactive.fg_stroke = Stroke::new(1.0, p.ink);
-    w.inactive.corner_radius = r4;
-
-    w.hovered.bg_fill = gel;
+    w.inactive.bg_stroke = Stroke::new(1.0, p.field_line);
+    w.hovered.bg_fill = p.surface.lerp_to_gamma(p.ink, 0.42);
     w.hovered.weak_bg_fill = p.sel;
-    w.hovered.bg_stroke = Stroke::new(1.0, gel.lerp_to_gamma(Color32::BLACK, 0.2));
-    w.hovered.fg_stroke = Stroke::new(1.0, p.ink);
-    w.hovered.corner_radius = r4;
-    w.hovered.expansion = 0.0;
-
-    w.active.bg_fill = gel.lerp_to_gamma(Color32::BLACK, 0.15);
+    w.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+    w.active.bg_fill = p.surface.lerp_to_gamma(p.ink, 0.52);
     w.active.weak_bg_fill = p.sel;
-    w.active.bg_stroke = Stroke::new(1.5, gel.lerp_to_gamma(Color32::BLACK, 0.25));
-    w.active.fg_stroke = Stroke::new(1.0, p.ink);
-    w.active.corner_radius = r4;
-    w.active.expansion = 0.0;
-
+    w.active.bg_stroke = Stroke::new(1.5, p.accent);
     w.open.bg_fill = p.sel;
     w.open.weak_bg_fill = p.sel;
-    w.open.bg_stroke = Stroke::new(1.0, gel.lerp_to_gamma(Color32::BLACK, 0.2));
-    w.open.fg_stroke = Stroke::new(1.0, p.ink);
-    w.open.corner_radius = r4;
+    w.open.bg_stroke = Stroke::new(1.0, p.accent);
+    for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        s.fg_stroke = Stroke::new(1.0, p.ink);
+        s.corner_radius = r;
+        s.expansion = 0.0;
+    }
     v
+}
+
+/// Fields of a table or of a title: plain text until the pointer or the keyboard reaches them.
+pub fn quiet_fields(ui: &mut egui::Ui) {
+    let v = ui.visuals_mut();
+    v.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
 }
 
 fn style(p: Pal) -> egui::Style {
     let mut s = egui::Style { visuals: visuals(p), ..Default::default() };
     s.spacing.item_spacing = vec2(8.0, 6.0);
     s.spacing.button_padding = vec2(10.0, 4.0);
-    s.spacing.interact_size = vec2(36.0, 24.0);
+    s.spacing.interact_size = vec2(36.0, p.h);
     s.spacing.window_margin = egui::Margin::same(12);
     s.spacing.menu_margin = egui::Margin::same(5);
     s.spacing.combo_width = 90.0;
-    s.spacing.scroll.bar_width = 10.0;
+    s.spacing.scroll.bar_width = 8.0;
     // solid scroll bar handle, always visible
     s.spacing.scroll.floating = false;
     s.spacing.scroll.foreground_color = false;
@@ -218,7 +265,7 @@ fn style(p: Pal) -> egui::Style {
     s
 }
 
-/// Installs fonts and styles (light and dark) once.
+/// Installs the fonts, once.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("inter".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))));
@@ -229,11 +276,10 @@ pub fn install(ctx: &egui::Context) {
     semi.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(semibold(), semi);
     ctx.set_fonts(fonts);
-    apply(ctx, false);
 }
 
-/// Status icon as a gel bead: "✔" check, "✘" cross, "i" information, "!" warning, drawn in
-/// white on a bead of the status colour. Drawn rather than typed: some system (emoji) fonts
+/// Status icon: "✔" check, "✘" cross, "i" information, "!" warning, drawn in a honeycomb cell of
+/// the status colour. Drawn rather than typed: some system (emoji) fonts
 /// ignore the text colour.
 pub fn status_icon(ui: &mut egui::Ui, kind: &str, col: Color32) -> egui::Response {
     let size = 15.0;
@@ -242,11 +288,9 @@ pub fn status_icon(ui: &mut egui::Ui, kind: &str, col: Color32) -> egui::Respons
         return resp;
     }
     let p = ui.painter();
-    // in dark mode the status colours are light: darken the bead so the white stays readable
-    let base = if pal().dark { col.lerp_to_gamma(Color32::BLACK, 0.30) } else { col };
-    p.extend(super::aqua::bead_shapes(r.center(), size, base));
-    let glyph = Color32::WHITE;
-    let st = Stroke::new(1.8, glyph);
+    p.add(super::aqua::cell_shape(r.center(), size, col));
+    let glyph = on(col);
+    let st = Stroke::new(1.6, glyph);
     let o = r.center() - vec2(size, size) / 2.0;
     let at = |x: f32, y: f32| pos2(o.x + x * size, o.y + y * size);
     match kind {

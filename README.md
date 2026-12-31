@@ -94,19 +94,20 @@ Then, in the Regbee window: **+ Add**, Modbus TCP, `127.0.0.1`, port `5020`. (Wh
 | Device cards with status lights (online / offline / found) | left side; **+ Add** (3-step wizard), **Scan** (network or serial) |
 | Exchange table: manual rows, CSV import, device read-out, device profiles | **+ Add rows** |
 | Single read or live view | **Read once** (`⌘R`) · **Live view** (`⌘L`) |
-| Trends: a curve per row, enlarged view and CSV export (last 300 points) | **Trend** column (Expert / Custom), click to enlarge |
+| Trends: a curve per row, enlarged view and CSV export (last 300 points) | **Trend** column, click to enlarge |
 | Device profiles: a library shared by all projects, import / export | **Tools** › Device profiles |
-| Validated settings + link status (quality over the last 20 requests) | “Link settings and status” card, **Edit** button |
-| Every reading of the raw registers (16/32/64-bit, all byte orders, ASCII), reading up to 4 registers from the row | click a row's **Raw** value |
+| Validated settings + link status (quality over the last 20 requests) | line under the device name, which opens the **Link** panel |
+| Every reading of the raw registers (16/32/64-bit, all byte orders, ASCII), reading up to 4 registers from the row | click a row: panel on the right |
 | Bits instead of a number: all of them, or one bit per row | **Bit** column |
 | Scan of a device's table, with float suggestions | **+ Add rows** › Scan the device table |
 | Formats: 8–64-bit integers, float32/64, ASCII, hex; 4 byte orders (`ABCD` `CDAB` `BADC` `DCBA`); scale / offset | Type, Size, Order, Scale columns |
-| Coloured groups, drag-and-drop rows, Simple / Expert / Custom modes | **Groups** menu, ⠿ handle, mode bar |
+| Coloured groups, drag-and-drop rows, Simple / Expert / Custom modes | **Groups** menu, ⠿ handle, **Columns** menu |
 | Before / after comparison | select rows, then **Compare before / after** |
-| Protected writing (unlock word “Regbee”) | **Write** |
+| Protected writing (unlock word “Regbee”) | **Read-only**, at the top of the device |
 | Frame log | `⌘J` |
 | CSV / JSON / text report, timestamped (UTC) | `⌘E` |
 | Hex frame decoder | **Tools** menu |
+| System look (accent colour, light / dark), or fixed light / dark | **View** menu |
 | Full help with search | `F1` |
 
 Projects (devices + tables) are autosaved and can be exported as JSON (File › Save project as…).

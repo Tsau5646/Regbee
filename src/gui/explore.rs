@@ -723,7 +723,7 @@ pub fn window(ctx: &egui::Context, open: &mut bool, st: &mut ExploreState, dev: 
                             }
                         }
                     });
-                ui.add(egui::TextEdit::singleline(&mut st.filter_text).hint_text(tr("adresse ou valeur…", "address or value…")).desired_width(120.0));
+                ui.add(egui::TextEdit::singleline(&mut st.filter_text).align(egui::Align2::LEFT_CENTER).hint_text(tr("adresse ou valeur…", "address or value…")).desired_width(120.0));
                 ui.gel_check(&mut st.sort_by_clue, tr("Trier par indice", "Sort by clue"));
             });
             if st.show == Show::QuietZeros {

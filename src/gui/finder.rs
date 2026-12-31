@@ -643,11 +643,11 @@ fn left(ui: &mut Ui, st: &mut FinderState, env: &Env, ports: &[String]) -> Optio
                     ui.label(RichText::new(tr("2 bits d'arrêt : surtout sans parité (8N2)", "2 stop bits: mostly without parity (8N2)")).small().color(p.mute));
                 });
                 field_label(ui, tr("Adresses esclaves", "Slave addresses"));
-                ui.add(egui::TextEdit::singleline(&mut st.units).desired_width(200.0).font(egui::TextStyle::Monospace));
+                ui.add(egui::TextEdit::singleline(&mut st.units).align(egui::Align2::LEFT_CENTER).desired_width(200.0).font(egui::TextStyle::Monospace));
                 ui.label(RichText::new(tr("ex. 1-20 ou 1, 15, 30-35", "e.g. 1-20 or 1, 15, 30-35")).small().color(p.mute));
             } else {
                 field_label(ui, tr("Plage d'adresses IP", "IP address range"));
-                ui.add(egui::TextEdit::singleline(&mut st.range).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).hint_text("192.168.1.0/24"));
+                ui.add(egui::TextEdit::singleline(&mut st.range).align(egui::Align2::LEFT_CENTER).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).hint_text("192.168.1.0/24"));
                 ui.label(RichText::new(tr("ex. 192.168.1.0/24 ou 192.168.1.10-192.168.1.50", "e.g. 192.168.1.0/24 or 192.168.1.10-192.168.1.50")).small().color(p.mute));
                 field_label(ui, tr("Protocole", "Protocol"));
                 ui.horizontal(|ui| {
@@ -669,7 +669,7 @@ fn left(ui: &mut Ui, st: &mut FinderState, env: &Env, ports: &[String]) -> Optio
                     ui.add_space(20.0);
                     ui.vertical(|ui| {
                         field_label(ui, tr("Adresses esclaves", "Slave addresses"));
-                        ui.add(egui::TextEdit::singleline(&mut st.tcp_units).desired_width(150.0).font(egui::TextStyle::Monospace));
+                        ui.add(egui::TextEdit::singleline(&mut st.tcp_units).align(egui::Align2::LEFT_CENTER).desired_width(150.0).font(egui::TextStyle::Monospace));
                     });
                 });
                 ui.label(RichText::new(tr("Un automate répond en général à l'adresse 1 (ou 255) ; une passerelle RS-485 relaie vers 1 à 247.", "A PLC usually answers at address 1 (or 255); an RS-485 gateway relays to 1 to 247.")).small().color(p.mute));
@@ -718,7 +718,7 @@ fn left(ui: &mut Ui, st: &mut FinderState, env: &Env, ports: &[String]) -> Optio
                         let (on, text) = &mut st.zones[i];
                         ui.gel_check(on, RichText::new(format!("{t} (FC{:02})", z.fc())).family(style::semibold()));
                         let bad = *on && parse_ranges(text).is_err();
-                        ui.add_enabled(*on, egui::TextEdit::singleline(text).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).text_color_opt(bad.then_some(p.bad)));
+                        ui.add_enabled(*on, egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).text_color_opt(bad.then_some(p.bad)));
                         ui.end_row();
                     }
                 });

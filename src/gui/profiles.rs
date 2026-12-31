@@ -88,7 +88,7 @@ impl State {
                     (lang.pick("Source", "Source"), lang.pick("manuel, référence, révision", "manual, reference, revision"), &mut p.source),
                 ] {
                     ui.label(label);
-                    ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(280.0));
+                    ui.add(egui::TextEdit::singleline(value).align(egui::Align2::LEFT_CENTER).hint_text(hint).desired_width(280.0));
                     ui.end_row();
                 }
             });
@@ -123,7 +123,7 @@ impl State {
                 return;
             }
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(lang.pick("Rechercher…", "Search…")).desired_width(220.0));
+                ui.add(egui::TextEdit::singleline(&mut self.search).align(egui::Align2::LEFT_CENTER).hint_text(lang.pick("Rechercher…", "Search…")).desired_width(220.0));
                 import = ui.gel(lang.pick("Importer…", "Import…")).clicked();
             });
             if let Some(p) = self.replacing.clone() {

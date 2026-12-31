@@ -6,16 +6,16 @@ use super::style;
 use regbee::prefs::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 
-const CELL: f32 = 22.0;
-const GAP: f32 = 3.0;
+const CELL: f32 = 20.0;
+const GAP: f32 = 2.0;
 /// Extra space between two bytes.
-const BYTE_GAP: f32 = 7.0;
+const BYTE_GAP: f32 = 6.0;
 
 fn on_color() -> Color32 {
     style::pal().gel_go
 }
 
-/// One cell: green gel "1" or empty box "0".
+/// One cell: green "1" or empty box "0".
 fn cell(ui: &mut Ui, on: bool, editable: bool, tip: &str) -> egui::Response {
     let sense = if editable { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(CELL, CELL), sense);
@@ -27,11 +27,11 @@ fn cell(ui: &mut Ui, on: bool, editable: bool, tip: &str) -> egui::Response {
             if resp.is_pointer_button_down_on() {
                 look = look.pressed();
             }
-            ui.painter().extend(gel_shapes(rect, 5.0, look));
+            ui.painter().extend(gel_shapes(rect, 3.0, look));
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, "1", font, Color32::WHITE);
         } else {
             let fill = if resp.hovered() && editable { p.sel } else { p.surface };
-            ui.painter().rect(rect, CornerRadius::same(5), fill, Stroke::new(1.0, p.field_line), StrokeKind::Inside);
+            ui.painter().rect(rect, CornerRadius::same(3), fill, Stroke::new(1.0, p.field_line), StrokeKind::Inside);
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, "0", font, p.mute);
         }
     }

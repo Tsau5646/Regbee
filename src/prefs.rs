@@ -55,24 +55,25 @@ impl Lang {
     }
 }
 
-/// Aqua (blue accent) or Graphite (grey accent). Older values still load:
-/// "auto" and "light" become Aqua, "dark" becomes Graphite.
+/// Appearance: follows the system, or always light, or always dark. "auto", "light" and "dark" are
+/// also understood by the older versions, which had "aqua" (the default) and "graphite".
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
-    #[serde(alias = "auto", alias = "light")]
-    Aqua,
-    #[serde(alias = "dark")]
-    Graphite,
+    #[serde(rename = "auto", alias = "aqua")]
+    System,
+    Light,
+    #[serde(alias = "graphite")]
+    Dark,
 }
 
 /// Table display: Simple (essentials), Expert (everything), Custom (chosen columns).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum UiMode {
-    Simple,
     #[default]
+    Simple,
     Expert,
     Custom,
 }
@@ -91,16 +92,18 @@ pub struct Cols {
     /// Curve of the values read
     #[serde(default = "yes")]
     pub trend: bool,
+    #[serde(default)]
+    pub group: bool,
 }
 
 impl Default for Cols {
     fn default() -> Self {
-        Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false, trend: true }
+        Cols { zone: false, addr: true, fmt: true, scale: false, unit: true, raw: false, trend: true, group: false }
     }
 }
 
 impl Cols {
-    pub const ALL: Cols = Cols { zone: true, addr: true, fmt: true, scale: true, unit: true, raw: true, trend: true };
+    pub const ALL: Cols = Cols { zone: true, addr: true, fmt: true, scale: true, unit: true, raw: true, trend: true, group: true };
 }
 
 fn yes() -> bool {
@@ -122,11 +125,14 @@ pub struct Prefs {
     /// Hide columns that carry no information (scale/offset, unit, raw).
     #[serde(default = "yes")]
     pub hide_empty: bool,
+    /// Show the screens planned by the roadmap (examples only, nothing is sent).
+    #[serde(default)]
+    pub preview: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lang: Lang::from_system(), theme: Theme::Aqua, addr_mode: Default::default(), ui_mode: UiMode::Expert, custom_cols: Cols::default(), hide_empty: true }
+        Prefs { lang: Lang::from_system(), theme: Theme::System, addr_mode: Default::default(), ui_mode: UiMode::Simple, custom_cols: Cols::default(), hide_empty: true, preview: false }
     }
 }
 
@@ -158,23 +164,26 @@ mod tests {
 
     #[test]
     fn json_round_trip() {
-        let p = Prefs { lang: Lang::En, theme: Theme::Graphite, ..Prefs::default() };
+        let p = Prefs { lang: Lang::En, theme: Theme::Dark, ..Prefs::default() };
         let t = serde_json::to_string(&p).unwrap();
-        assert!(t.starts_with(r#"{"lang":"en","theme":"graphite","addr_mode":"auto","ui_mode":"expert""#), "{t}");
+        assert!(t.starts_with(r#"{"lang":"en","theme":"dark","addr_mode":"auto","ui_mode":"simple""#), "{t}");
         let q: Prefs = serde_json::from_str(&t).unwrap();
-        assert_eq!((q.lang, q.theme, q.hide_empty), (Lang::En, Theme::Graphite, true));
+        assert_eq!((q.lang, q.theme, q.hide_empty), (Lang::En, Theme::Dark, true));
     }
 
     #[test]
     fn old_file_without_address_mode() {
         let q: Prefs = serde_json::from_str(r#"{"lang":"fr","theme":"light"}"#).unwrap();
         assert_eq!(q.addr_mode, crate::address::AddrMode::Auto);
-        assert_eq!(q.ui_mode, UiMode::Expert);
+        assert_eq!(q.ui_mode, UiMode::Simple);
         assert!(q.hide_empty, "empty columns hidden by default");
         assert_eq!(q.custom_cols, Cols::default());
-        assert_eq!(q.theme, Theme::Aqua, "the old light theme becomes Aqua");
+        assert_eq!(q.theme, Theme::Light);
         let d: Prefs = serde_json::from_str(r#"{"lang":"fr","theme":"dark"}"#).unwrap();
-        assert_eq!(d.theme, Theme::Graphite, "the old dark theme becomes Graphite");
+        assert_eq!(d.theme, Theme::Dark);
+        let theme = |t: &str| serde_json::from_str::<Prefs>(&format!(r#"{{"lang":"fr","theme":"{t}"}}"#)).unwrap().theme;
+        assert_eq!(theme("aqua"), Theme::System, "the former default now follows the system");
+        assert_eq!(theme("graphite"), Theme::Dark);
     }
 
     #[test]

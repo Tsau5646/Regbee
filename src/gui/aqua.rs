@@ -1,9 +1,8 @@
-//! Aqua-style widgets: glossy "gel" buttons, gel check boxes and radio buttons, gradient selection
-//! bar, animated gel progress bar, gradient toolbars.
+//! Regbee's widgets: buttons, check boxes, choices, progress bar, status cells, following the
+//! shapes of the system (see `style::Pal`).
 //!
-//! egui only paints flat widgets: the gel effects are drawn here, behind the text of egui's widgets
-//! (text, size and clicks stay egui's). Menus and combo boxes keep egui's widgets (a menu entry is
-//! not a gel button).
+//! They keep the names of the former glossy "Aqua" widgets (`Gel`, `gel_…`), so that fixes made
+//! on the 0.3 series still merge. Menus and combo boxes keep egui's widgets.
 
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, IntoAtoms, Mesh, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, Widget, WidgetText};
 
@@ -12,10 +11,12 @@ const BLACK: Color32 = Color32::BLACK;
 
 /// A vertical gradient: segments (start, colour, end, colour), positions from 0 (top) to 1 (bottom).
 /// Two touching segments with different colours give the sharp edge of the gel highlight.
+#[allow(dead_code)]
 type Segs = [(f32, Color32, f32, Color32)];
 
 /// Rounded rectangle filled with a vertical gradient, cut into one-pixel bands (egui has no
-/// gradients: the mesh carries one colour per vertex).
+/// gradients: the mesh carries one colour per vertex). Only the icon generator (tools/icons) uses it.
+#[allow(dead_code)]
 pub fn gradient_mesh(rect: Rect, radius: f32, segs: &Segs) -> Mesh {
     let r = radius.min(rect.height() / 2.0).min(rect.width() / 2.0).max(0.0);
     let h = rect.height();
@@ -52,64 +53,59 @@ pub fn gradient_mesh(rect: Rect, radius: f32, segs: &Segs) -> Mesh {
     mesh
 }
 
-/// Look of a gel: gradient and border.
+/// Look of a control: fill and border.
 #[derive(Clone, Copy)]
 pub struct Look {
-    pub top: (Color32, Color32),
-    pub bottom: (Color32, Color32),
+    pub fill: Color32,
     pub border: Color32,
 }
 
 impl Look {
-    /// Tinted gel from a base colour: light highlight at the top, full colour below the edge, glow
-    /// at the bottom.
-    pub fn tinted(base: Color32) -> Self {
-        Self {
-            top: (base.lerp_to_gamma(WHITE, 0.70), base.lerp_to_gamma(WHITE, 0.30)),
-            // softened highlight edge: too sharp, it strikes through the text
-            bottom: (base.lerp_to_gamma(WHITE, 0.12), base.lerp_to_gamma(WHITE, 0.55)),
-            border: base.lerp_to_gamma(BLACK, 0.40),
-        }
-    }
-
-    /// Deeper tinted gel for white text (green, red, orange, accent buttons): the highlight stays
-    /// visible without washing out the top of the button.
+    /// Coloured control (default button, danger button, bit at 1…).
     pub fn vivid(base: Color32) -> Self {
-        Self {
-            top: (base.lerp_to_gamma(WHITE, 0.42), base.lerp_to_gamma(WHITE, 0.14)),
-            bottom: (base.lerp_to_gamma(BLACK, 0.04), base.lerp_to_gamma(WHITE, 0.28)),
-            border: base.lerp_to_gamma(BLACK, 0.45),
-        }
+        Self { fill: base, border: base.lerp_to_gamma(BLACK, 0.12) }
     }
 
-    /// Neutral gel of ordinary buttons (white in Aqua, steel grey in Graphite).
+    /// Ordinary button.
     pub fn white() -> Self {
         let p = super::style::pal();
-        Self { top: p.gel_top, bottom: p.gel_bottom, border: p.gel_border }
+        Self { fill: p.btn, border: p.btn_border }
     }
 
-    /// Pressed button: everything gets darker.
+    pub fn hovered(self) -> Self {
+        let p = super::style::pal();
+        if self.fill == p.btn {
+            Self { fill: p.btn_hover, ..self }
+        } else {
+            Self { fill: self.fill.lerp_to_gamma(if p.dark { WHITE } else { BLACK }, 0.10), ..self }
+        }
+    }
+
     pub fn pressed(self) -> Self {
-        let d = |c: Color32| c.lerp_to_gamma(BLACK, 0.16);
-        Self { top: (d(self.top.0), d(self.top.1)), bottom: (d(self.bottom.0), d(self.bottom.1)), border: self.border.lerp_to_gamma(BLACK, 0.15) }
-    }
-
-    fn segs(&self) -> [(f32, Color32, f32, Color32); 2] {
-        // edge slightly above the middle, so less of it runs under the text
-        [(0.0, self.top.0, 0.45, self.top.1), (0.45, self.bottom.0, 1.0, self.bottom.1)]
+        Self { fill: self.fill.lerp_to_gamma(BLACK, 0.16), border: self.border }
     }
 }
 
-/// Paints a gel: light drop shadow, gradient, border. The shine comes from the gradient itself
-/// (lighter top half), with no extra highlight stroke.
+/// Paints a control. On Windows the bottom edge of an ordinary button is a little darker.
 pub fn gel_shapes(rect: Rect, radius: f32, look: Look) -> Vec<Shape> {
     let cr = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-    vec![
-        Shape::rect_filled(rect.translate(vec2(0.0, 1.0)), cr, Color32::from_black_alpha(26)),
-        Shape::mesh(gradient_mesh(rect, radius, &look.segs())),
-        // the border, anti-aliased by egui, also hides the jagged mesh edge
-        Shape::rect_stroke(rect, cr, Stroke::new(1.0, look.border), StrokeKind::Inside),
-    ]
+    let mut v = vec![Shape::rect_filled(rect, cr, look.fill)];
+    if look.border.a() > 0 {
+        v.push(Shape::rect_stroke(rect, cr, Stroke::new(1.0, look.border), StrokeKind::Inside));
+        let p = super::style::pal();
+        if p.os == super::style::Os::Windows && !p.dark && radius > 3.0 {
+            v.push(Shape::hline(rect.left() + radius..=rect.right() - radius, rect.bottom() - 0.5, Stroke::new(1.0, look.border.lerp_to_gamma(BLACK, 0.18))));
+        }
+    }
+    v
+}
+
+/// A honeycomb cell of the logo, point up, filled with a status colour.
+pub fn cell_shape(c: egui::Pos2, d: f32, color: Color32) -> Shape {
+    let r = d / 2.0 * 1.08;
+    let pts = (0..6).map(|i| (60.0 * i as f32 + 30.0).to_radians()).map(|a| c + vec2(r * a.cos(), r * a.sin())).collect();
+    // rounded a little by a stroke of the same colour
+    Shape::convex_polygon(pts, color, Stroke::new(1.0, color))
 }
 
 /// Oval highlight of a bead or a lens: white ellipse inscribed in `rect`, opaque at the top and
@@ -134,75 +130,47 @@ pub fn gloss(rect: Rect, top: u8) -> Shape {
     Shape::mesh(m)
 }
 
-/// Coloured gel bead (status dot) centred on `c`, diameter `d`.
-pub fn bead_shapes(c: egui::Pos2, d: f32, color: Color32) -> Vec<Shape> {
-    let r = d / 2.0;
-    let rect = Rect::from_center_size(c, vec2(d, d));
-    // body: darker at the top, light glow at the bottom, like a drop lit from above
-    let segs = [(0.0, color.lerp_to_gamma(BLACK, 0.18), 0.55, color), (0.55, color, 1.0, color.lerp_to_gamma(WHITE, 0.45))];
-    vec![
-        Shape::circle_filled(c + vec2(0.0, 0.7), r, Color32::from_black_alpha(45)),
-        Shape::mesh(gradient_mesh(rect, r, &segs)),
-        gloss(Rect::from_center_size(pos2(c.x, c.y - r * 0.42), vec2(d * 0.66, d * 0.42)), 235),
-        Shape::circle_stroke(c, r - 0.5, Stroke::new(1.0, color.lerp_to_gamma(BLACK, 0.45))),
-    ]
-}
-
-/// Status dot: small gel bead in the status colour.
+/// Status mark: a honeycomb cell in the status colour.
 pub fn dot(ui: &mut Ui, color: Color32, d: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(d + 2.0, d + 2.0), Sense::hover());
     if ui.is_rect_visible(rect) {
-        ui.painter().extend(bead_shapes(rect.center(), d, color));
+        ui.painter().add(cell_shape(rect.center(), d, color));
     }
     resp
 }
 
-/// Status pill: gel capsule in the status colour, white text.
+/// Status label: the text in the status colour, on a pale background.
 pub fn pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    let font = egui::FontId::new(12.0, super::style::semibold());
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, WHITE);
-    let h = (galley.size().y + 6.0).max(20.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, h), Sense::hover());
+    let font = egui::FontId::new(11.5, super::style::semibold());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + vec2(14.0, 6.0), Sense::hover());
     if ui.is_rect_visible(rect) {
-        // in dark mode the text colours are light: darken the gel so the white stays readable
-        let base = if super::style::pal().dark { color.lerp_to_gamma(BLACK, 0.30) } else { color };
-        ui.painter().extend(gel_shapes(rect.shrink2(vec2(0.0, 0.5)), h / 2.0, Look::vivid(base)));
-        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, WHITE);
+        let p = super::style::pal();
+        ui.painter().rect_filled(rect, CornerRadius::same(p.r), p.surface.lerp_to_gamma(color, 0.14));
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     }
     resp
 }
 
-/// Small round close button (delete a device): grey bead, red with the cross on hover.
-pub fn close_button(ui: &mut Ui) -> Response {
-    let d = 14.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(d + 2.0, d + 2.0), Sense::click());
+/// Small cross (delete a device, close a panel), red under the pointer when it deletes.
+pub fn close_button(ui: &mut Ui, deletes: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let pal = super::style::pal();
         let hot = resp.hovered() || resp.has_focus();
-        let mut base = if hot { pal.gel_stop } else if pal.dark { rgb(0x6A6D73) } else { rgb(0xB9BCC2) };
-        if resp.is_pointer_button_down_on() {
-            base = base.lerp_to_gamma(BLACK, 0.2);
+        let ink = if !hot { pal.mute } else if deletes { pal.bad } else { pal.ink };
+        let (c, p, k) = (rect.center(), ui.painter(), 3.5);
+        if hot {
+            p.rect_filled(rect, CornerRadius::same(pal.r.min(5)), pal.surface.lerp_to_gamma(ink, 0.14));
         }
-        let c = rect.center();
-        let p = ui.painter();
-        p.extend(bead_shapes(c, d, base));
-        let k = d * 0.2;
-        let ink = if hot { base.lerp_to_gamma(BLACK, 0.65) } else { base.lerp_to_gamma(BLACK, 0.45) };
-        let st = Stroke::new(1.6, ink);
+        let st = Stroke::new(1.4, ink);
         p.line_segment([c + vec2(-k, -k), c + vec2(k, k)], st);
         p.line_segment([c + vec2(k, -k), c + vec2(-k, k)], st);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-const fn rgb(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
-
-/// Theme accent colour (Aqua blue or Graphite steel).
+/// Accent colour.
 fn accent() -> Color32 {
     super::style::gel_accent()
 }
@@ -308,17 +276,17 @@ impl Widget for Gel<'_> {
         // draw the button (no fill, no border), then fill the reserved place.
         let slot = ui.painter().add(Shape::Noop);
         let h = if small { ui.spacing().interact_size.y - 4.0 } else { ui.spacing().interact_size.y };
-        let min = vec2(min_size.x.max(h * 2.0), min_size.y.max(h));
+        let min = vec2(min_size.x.max(h), min_size.y.max(h));
         let b = Self::egui_button(atoms, small, min, shortcut).fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
         // a palette text colour asked as fill: use the matching gel
         let base = fill.filter(|c| c.a() > 0).map(gel_color);
         // a pill needs more side padding than a rectangle
         let resp = ui
             .scope(|ui| {
-                ui.spacing_mut().button_padding.x = if small { 9.0 } else { 13.0 };
-                if base.is_some() {
-                    // white text on coloured gels (unless the caller set a colour)
-                    ui.visuals_mut().override_text_color = Some(WHITE);
+                ui.spacing_mut().button_padding.x = if small { 8.0 } else { 11.0 };
+                if let Some(c) = base {
+                    // text that reads on the colour (unless the caller set one)
+                    ui.visuals_mut().override_text_color = Some(super::style::on(c));
                 }
                 ui.add(b)
             })
@@ -327,11 +295,12 @@ impl Widget for Gel<'_> {
             let mut look = base.map(Look::vivid).unwrap_or_else(Look::white);
             if resp.is_pointer_button_down_on() {
                 look = look.pressed();
-            } else if resp.hovered() && base.is_none() {
-                look.border = accent().lerp_to_gamma(BLACK, 0.25);
+            } else if resp.hovered() {
+                look = look.hovered();
             }
-            let rect = resp.rect.shrink2(vec2(0.0, 0.5));
-            ui.painter().set(slot, Shape::Vec(gel_shapes(rect, rect.height() / 2.0, look)));
+            let mut shapes = gel_shapes(resp.rect, super::style::pal().r as f32, look);
+            shapes.extend(focus_ring(&resp));
+            ui.painter().set(slot, Shape::Vec(shapes));
         }
         resp
     }
@@ -339,8 +308,13 @@ impl Widget for Gel<'_> {
 
 // ---------------------------------------------------------------- selection (bar)
 
-/// Selectable item: blue gradient bar and white text when selected (sidebar lists, tabs,
-/// exclusive choices), in place of `selectable_label`.
+/// Ring around the control that has the keyboard.
+fn focus_ring(resp: &Response) -> Option<Shape> {
+    let p = super::style::pal();
+    resp.has_focus().then(|| Shape::rect_stroke(resp.rect.expand(2.0), CornerRadius::same(p.r + 2), Stroke::new(2.0, p.accent), StrokeKind::Middle))
+}
+
+/// Selectable item (sidebar lists, tabs, exclusive choices), in place of `selectable_label`.
 pub fn choice<'a>(ui: &mut Ui, selected: bool, atoms: impl IntoAtoms<'a>) -> Response {
     if plain(ui) {
         return ui.selectable_label(selected, atoms);
@@ -349,25 +323,18 @@ pub fn choice<'a>(ui: &mut Ui, selected: bool, atoms: impl IntoAtoms<'a>) -> Res
     let resp = ui
         .scope(|ui| {
             if selected {
-                ui.visuals_mut().override_text_color = Some(WHITE);
+                ui.visuals_mut().override_text_color = Some(super::style::pal().accent);
             }
             ui.add(egui::Button::new(atoms).fill(Color32::TRANSPARENT).stroke(Stroke::NONE))
         })
         .inner;
     if ui.is_rect_visible(resp.rect) {
-        let rect = resp.rect;
-        let a = accent();
-        let shapes = if selected {
-            let segs = [(0.0, a.lerp_to_gamma(WHITE, 0.30), 1.0, a.lerp_to_gamma(BLACK, 0.06))];
-            vec![
-                Shape::mesh(gradient_mesh(rect, 4.0, &segs)),
-                Shape::rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, a.lerp_to_gamma(BLACK, 0.25)), StrokeKind::Inside),
-            ]
-        } else if resp.hovered() {
-            vec![Shape::rect_filled(rect, CornerRadius::same(4), super::style::pal().sel)]
-        } else {
-            Vec::new()
-        };
+        let p = super::style::pal();
+        let mut shapes = Vec::new();
+        if selected || resp.hovered() {
+            shapes.push(Shape::rect_filled(resp.rect, CornerRadius::same(p.r), if selected { p.sel } else { p.widget_bg }));
+        }
+        shapes.extend(focus_ring(&resp));
         ui.painter().set(slot, Shape::Vec(shapes));
     }
     resp
@@ -385,21 +352,23 @@ fn toggle(ui: &mut Ui, on: bool, text: WidgetText, round: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     if ui.is_rect_visible(rect) {
         let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - s / 2.0), vec2(s, s));
-        let mut look = if on { Look::tinted(accent()) } else { Look::white() };
+        let pal = super::style::pal();
+        let mut look = if on { Look::vivid(accent()) } else { Look { fill: pal.surface, border: pal.field_line } };
         if resp.is_pointer_button_down_on() {
             look = look.pressed();
-        } else if resp.hovered() && !on {
-            look.border = accent().lerp_to_gamma(BLACK, 0.25);
+        } else if (resp.hovered() || resp.has_focus()) && !on {
+            look.border = pal.accent;
         }
         let p = ui.painter();
-        p.extend(gel_shapes(b, if round { s / 2.0 } else { 3.5 }, look));
+        // radius under 3.5 for boxes: no darker bottom edge
+        p.extend(gel_shapes(b, if round { s / 2.0 } else { 3.0 }, look));
         if on {
-            let mark = super::style::pal().mark;
+            let mark = pal.on_accent;
             if round {
                 p.circle_filled(b.center(), 3.2, mark);
             } else {
                 let at = |x: f32, y: f32| pos2(b.left() + x * s, b.top() + y * s);
-                p.add(Shape::line(vec![at(0.24, 0.52), at(0.44, 0.74), at(0.80, 0.26)], Stroke::new(2.2, mark)));
+                p.add(Shape::line(vec![at(0.24, 0.52), at(0.44, 0.74), at(0.78, 0.28)], Stroke::new(1.8, mark)));
             }
         }
         if let Some(g) = galley {
@@ -413,9 +382,6 @@ fn toggle(ui: &mut Ui, on: bool, text: WidgetText, round: bool) -> Response {
 /// Gel check box, in place of `ui.checkbox`.
 pub fn check(ui: &mut Ui, value: &mut bool, text: impl Into<WidgetText>) -> Response {
     let text = text.into();
-    if plain(ui) {
-        return ui.checkbox(value, text);
-    }
     let label = text.text().to_string();
     let mut resp = toggle(ui, *value, text, false);
     if resp.clicked() {
@@ -458,13 +424,12 @@ pub fn progress(ui: &mut Ui, fraction: f32, animate: bool, width: f32) -> Respon
     let pal = super::style::pal();
     let f = fraction.clamp(0.0, 1.0);
     let p = ui.painter();
-    let (t0, t1, tb) = pal.track;
-    let track = Look { top: (t0, t0.lerp_to_gamma(t1, 0.5)), bottom: (t0.lerp_to_gamma(t1, 0.7), t1), border: tb };
-    p.extend(gel_shapes(rect, h / 2.0, track));
+    let cr = CornerRadius::same((h / 2.0) as u8);
+    p.rect_filled(rect, cr, pal.track);
     let mut filled: Option<Rect> = None;
     if f > 0.0 {
         let fill = Rect::from_min_max(rect.min, pos2(rect.left() + (rect.width() * f).max(h), rect.bottom()));
-        p.extend(gel_shapes(fill, h / 2.0, Look::tinted(accent())));
+        p.rect_filled(fill, cr, accent());
         filled = Some(fill);
         if animate {
             // sheen: lighter vertical band, faded on both sides, running across the fill
@@ -498,23 +463,21 @@ pub fn progress(ui: &mut Ui, fraction: f32, animate: bool, width: f32) -> Respon
     let rest = Rect::from_min_max(pos2(split, rect.top()), rect.max);
     p.with_clip_rect(rest.intersect(p.clip_rect())).text(at, egui::Align2::CENTER_CENTER, &txt, font.clone(), pal.ink);
     if let Some(fill) = filled {
-        p.with_clip_rect(fill.intersect(p.clip_rect())).text(at, egui::Align2::CENTER_CENTER, &txt, font, WHITE);
+        p.with_clip_rect(fill.intersect(p.clip_rect())).text(at, egui::Align2::CENTER_CENTER, &txt, font, pal.on_accent);
     }
     resp
 }
 
 // ---------------------------------------------------------------- backgrounds
 
-/// Gradient background of a toolbar (menu bar, status bar) over the whole panel. Call it first in
-/// the panel content.
+/// Background of a toolbar (menu bar, status bar) over the whole panel, with its edge line. Call it
+/// first in the panel content.
 pub fn toolbar_bg(ui: &Ui, top_to_bottom: bool) {
     let rect = ui.clip_rect();
-    let (a, b, line) = super::style::pal().chrome;
-    let (c0, c1) = if top_to_bottom { (a, b) } else { (b.lerp_to_gamma(a, 0.4), a) };
-    let segs = [(0.0, c0, 1.0, c1)];
-    ui.painter().add(Shape::mesh(gradient_mesh(rect, 0.0, &segs)));
+    let p = super::style::pal();
+    ui.painter().rect_filled(rect, 0.0, p.chrome);
     let edge = if top_to_bottom { rect.bottom() - 0.5 } else { rect.top() + 0.5 };
-    ui.painter().hline(rect.x_range(), edge, Stroke::new(1.0, line));
+    ui.painter().hline(rect.x_range(), edge, Stroke::new(1.0, p.line));
 }
 
 /// Gel button that opens a menu; `config: None` keeps egui's menu settings.
@@ -538,10 +501,11 @@ fn menu<'a, R>(ui: &mut Ui, atoms: impl IntoAtoms<'a>, config: Option<egui::cont
         if open || resp.is_pointer_button_down_on() {
             look = look.pressed();
         } else if resp.hovered() {
-            look.border = accent().lerp_to_gamma(BLACK, 0.25);
+            look = look.hovered();
         }
-        let rect = resp.rect.shrink2(vec2(0.0, 0.5));
-        ui.painter().set(slot, Shape::Vec(gel_shapes(rect, rect.height() / 2.0, look)));
+        let mut shapes = gel_shapes(resp.rect, super::style::pal().r as f32, look);
+        shapes.extend(focus_ring(&resp));
+        ui.painter().set(slot, Shape::Vec(shapes));
     }
     egui::InnerResponse::new(inner.map(|i| i.inner), resp)
 }

@@ -99,8 +99,8 @@ const SECTIONS: &[Sec] = &[
             ),
             B::H("Réglages et état de la liaison", "Link settings and status"),
             B::P(
-                "Le panneau « Réglages et état de la liaison » vérifie tes réglages (✔ cohérent, ! à vérifier, ✘ à corriger) et mesure la liaison : temps de réponse, taux de réponses, erreurs, exceptions Modbus, reconnexions. « Remettre à zéro » repart de zéro après avoir corrigé un problème. « Modifier » ouvre les réglages, dont « Adresses » (commence à 0 ou à 1).",
-                "The “Link settings and status” panel checks your settings (✔ consistent, ! to check, ✘ to fix) and measures the link: response time, answer rate, errors, Modbus exceptions, reconnections. “Reset” starts again from zero once you have fixed a problem. “Edit” opens the settings, including “Addresses” (starts at 0 or at 1).",
+                "Clique sur la ligne sous le nom de l'appareil (petites cases hexagonales : une par échange récent) pour ouvrir le volet « Liaison ». Il vérifie tes réglages (✔ cohérent, ! à vérifier, ✘ à corriger) et mesure la liaison : temps de réponse, taux de réponses, erreurs, exceptions Modbus, reconnexions. « Remettre à zéro » repart de zéro après avoir corrigé un problème. « Modifier » ouvre les réglages, dont « Adresses » (commence à 0 ou à 1).",
+                "Click the line under the device name (small hexagonal cells: one per recent exchange) to open the “Link” panel. It checks your settings (✔ consistent, ! to check, ✘ to fix) and measures the link: response time, answer rate, errors, Modbus exceptions, reconnections. “Reset” starts again from zero once you have fixed a problem. “Edit” opens the settings, including “Addresses” (starts at 0 or at 1).",
             ),
         ],
     },
@@ -152,8 +152,8 @@ const SECTIONS: &[Sec] = &[
             B::H("Valeur affichée", "Displayed value"),
             B::Code("valeur = brut × coefficient + décalage\nexemple : brut 215, coef. 0,1, décalage −10  →  11,5"),
             B::P(
-                "La colonne « Brut » (modes Expert / Personnalisé) montre les registres tels qu'ils sont arrivés, en hexadécimal. Un clic dessus ouvre toutes leurs interprétations (16, 32, 64 bits, ASCII) et leurs bits ; un clic sur une interprétation l'applique à la ligne. La fenêtre lit jusqu'à 4 registres à partir de la ligne, même si elle n'en utilise qu'un.",
-                "The “Raw” column (Expert / Custom modes) shows the registers exactly as they arrived, in hexadecimal. A click on it opens all their interpretations (16, 32, 64 bits, ASCII) and their bits; a click on an interpretation applies it to the row. The window reads up to 4 registers from the row, even if the row uses only one.",
+                "La colonne « Brut » (modes Expert / Personnalisé) montre les registres tels qu'ils sont arrivés, en hexadécimal. Pour les lire autrement, clique sur la ligne, dans n'importe quel mode : le volet de droite donne toutes leurs interprétations (16, 32, 64 bits, ASCII) et leurs bits ; un clic sur une interprétation l'applique à la ligne. Celles en gris sont peu vraisemblables pour une mesure : c'est une aide, pas une certitude. En vue en direct, le volet lit jusqu'à 4 registres à partir de la ligne ; sinon, utilise « Lire aussi les registres suivants ».",
+                "The “Raw” column (Expert / Custom modes) shows the registers exactly as they arrived, in hexadecimal. To read them another way, click the row, in any mode: the panel on the right gives all their interpretations (16, 32, 64 bits, ASCII) and their bits; a click on an interpretation applies it to the row. The greyed ones are unlikely for a measurement: a hint, not a certainty. In the live view the panel reads up to 4 registers from the row; otherwise use “Also read the next registers”.",
             ),
             B::Tip("Exemple : les deux registres 4210 0000 en Float32 ABCD valent 36,0.", "Example: the two registers 4210 0000 as Float32 ABCD equal 36.0."),
             B::H("Décodeur de trame hexa", "Hex frame decoder"),
@@ -171,12 +171,12 @@ const SECTIONS: &[Sec] = &[
                 "« Lire une fois » interroge l'appareil sélectionné. La vue en direct relit toutes les X secondes (réglable). Chaque échange est ajouté au journal.",
                 "“Read once” polls the selected device. The live view reads again every X seconds (adjustable). Every exchange is added to the log.",
             ),
-            B::Li("✔ : l'appareil a répondu.", "✔: the device answered."),
-            B::Li("✘ : erreur ou pas de réponse ; survole la ligne ou regarde l'état de la liaison pour le détail.", "✘: error or no answer; hover the row or look at the link status for details."),
+            B::Li("Une valeur sans marque : l'appareil a répondu.", "A value without a mark: the device answered."),
+            B::Li("Hexagone rouge avec « refusée » ou « sans réponse » : la lecture a échoué ; survole la ligne ou regarde l'état de la liaison pour le détail.", "Red hexagon with “refused” or “no answer”: the read failed; hover the row or look at the link status for details."),
             B::H("Courbes", "Trends"),
             B::P(
-                "La colonne « Tendance » (modes Expert et Personnalisé) dessine les valeurs lues, chaque courbe entre son minimum et son maximum. Clique pour l'agrandir, lire une valeur au survol (heure UTC) et l'exporter en CSV. Les 300 derniers points sont gardés en mémoire, pas dans le projet. La courbe suit la ligne quand tu la déplaces et repart de zéro si tu changes son adresse, son format ou son échelle. Pas de courbe pour un texte, un hexa ou un mot affiché avec tous ses bits.",
-                "The “Trend” column (Expert and Custom modes) draws the values read, each curve between its own minimum and maximum. Click it to enlarge, hover to read a value (UTC time) and export it to CSV. The last 300 points are kept in memory, not in the project. A curve follows its row when you move it and starts again if you change its address, format or scale. No curve for text, hex or a word shown as all its bits.",
+                "La colonne « Tendance » dessine les valeurs lues, chaque courbe entre son minimum et son maximum. Clique pour l'agrandir, lire une valeur au survol (heure UTC) et l'exporter en CSV. Les 300 derniers points sont gardés en mémoire, pas dans le projet. La courbe suit la ligne quand tu la déplaces et repart de zéro si tu changes son adresse, son format ou son échelle. Pas de courbe pour un texte, un hexa ou un mot affiché avec tous ses bits.",
+                "The “Trend” column draws the values read, each curve between its own minimum and maximum. Click it to enlarge, hover to read a value (UTC time) and export it to CSV. The last 300 points are kept in memory, not in the project. A curve follows its row when you move it and starts again if you change its address, format or scale. No curve for text, hex or a word shown as all its bits.",
             ),
             B::H("Codes d'exception Modbus", "Modbus exception codes"),
             B::Code("01  fonction illégale             02  adresse de donnée illégale\n03  valeur de donnée illégale     04  défaillance de l'esclave\n05  acquittement                  06  esclave occupé (réessayer)"),
@@ -192,8 +192,8 @@ const SECTIONS: &[Sec] = &[
         blocks: &[
             B::H("Groupes", "Groups"),
             B::P(
-                "Le menu « Groupes » crée, renomme, recolore ou supprime des groupes (un nom et une couleur). Les lignes d'un groupe sont teintées à sa couleur. Supprimer un groupe ne supprime pas ses lignes.",
-                "The “Groups” menu creates, renames, recolours or deletes groups (a name and a colour). Rows of a group are tinted with its colour. Deleting a group does not delete its rows.",
+                "Le menu « Groupes » crée, renomme, recolore ou supprime des groupes (un nom et une couleur). Les lignes d'un groupe portent une barre de sa couleur, à gauche. Supprimer un groupe ne supprime pas ses lignes.",
+                "The “Groups” menu creates, renames, recolours or deletes groups (a name and a colour). Rows of a group carry a bar of its colour, on the left. Deleting a group does not delete its rows.",
             ),
             B::H("Déplacer les lignes", "Moving rows"),
             B::Li(
@@ -202,7 +202,7 @@ const SECTIONS: &[Sec] = &[
             ),
             B::H("Colonnes", "Columns"),
             B::Li("Tire sur la barre à droite d'un titre de colonne pour l'élargir ou la rétrécir. Affichage › Réinitialiser la largeur des colonnes remet tout à zéro.", "Drag the bar on the right of a column title to widen or narrow it. View › Reset column widths puts everything back."),
-            B::Li("Une colonne sans aucune information (par exemple Unité) est masquée automatiquement ; le bouton « tout afficher » la rétablit.", "A column with no information at all (for example Unit) is hidden automatically; the “show all” button brings it back."),
+            B::Li("Une colonne sans aucune information (par exemple Unité) est masquée automatiquement ; le menu « Colonnes » la rétablit.", "A column with no information at all (for example Unit) is hidden automatically; the “Columns” menu brings it back."),
             B::Li(
                 "Sélectionner des lignes : coche leur case (Maj pour une plage), ou clique sur la ligne hors des champs (Maj : plage, Cmd / Ctrl : ajouter). Le bouton « Sélectionner » trie par zone, adresses, nom, groupe, valeur à 0 ou erreur.",
                 "Selecting rows: tick their box (Shift for a range), or click the row outside its fields (Shift: range, Cmd / Ctrl: add). The “Select” button picks by zone, addresses, name, group, value 0 or error.",
@@ -221,7 +221,7 @@ const SECTIONS: &[Sec] = &[
                 "With writing enabled, a click on a bit (or on a coil's value) asks for confirmation, then writes it.",
             ),
             B::H("Trois modes d'affichage", "Three display modes"),
-            B::Li("Simplifié : nom, adresse, format, valeur, unité, état.", "Simple: name, address, format, value, unit, status."),
+            B::Li("Simplifié (par défaut) : nom, valeur, tendance, adresse et format résumé. Les autres réglages d'une ligne sont dans son volet.", "Simple (default): name, value, trend, address and a short format. The other settings of a row are in its panel."),
             B::Li("Expert : toutes les colonnes (zone, coefficient, brut…).", "Expert: every column (zone, scale, raw…)."),
             B::Li("Personnalisé : tu coches les colonnes que tu veux.", "Custom: you tick the columns you want."),
             B::H("Projets", "Projects"),
@@ -256,7 +256,7 @@ const SECTIONS: &[Sec] = &[
                 "L'écriture est désactivée par défaut, appareil par appareil. Seuls les Holding Registers (FC06 / FC16) et les Coils (FC05) peuvent être écrits ; les Input Registers et Discrete Inputs sont en lecture seule, et les formats texte / hexadécimal ne s'écrivent pas.",
                 "Writing is off by default, device by device. Only Holding Registers (FC06 / FC16) and Coils (FC05) can be written; Input Registers and Discrete Inputs are read-only, and text / hexadecimal formats cannot be written.",
             ),
-            B::Li("Clique sur « Écriture » en haut de l'appareil pour l'activer. Les valeurs qui peuvent s'écrire sont alors soulignées en rouge : clique dessus.", "Click the “Write” button at the top of the device to enable it. The values that can be written are then underlined in red: click one."),
+            B::Li("Clique sur « Lecture seule » en haut de l'appareil pour l'activer. Les valeurs qui peuvent s'écrire sont alors soulignées en rouge : clique dessus.", "Click “Read-only” at the top of the device to enable it. The values that can be written are then underlined in red: click one."),
             B::Li(
                 "Si l'écriture n'est pas activée : tape le mot Regbee puis « Activer l'écriture pour cet appareil ». Un bandeau rouge rappelle qu'elle est active, avec un bouton pour la désactiver (aussi dans le menu Appareil).",
                 "If writing is not enabled: type the word Regbee then “Enable writing for this device”. A red banner reminds you it is on, with a button to turn it off (also in the Device menu).",
@@ -320,7 +320,7 @@ const SECTIONS: &[Sec] = &[
             B::Li("Tout est décalé d'un registre : change « Adresses » (Commence à 0 / Commence à 1).", "Everything is shifted by one register: change “Addresses” (Starts at 0 / Starts at 1)."),
             B::Li("Toujours 0 : mauvaise zone (Holding à la place d'Input, ou l'inverse).", "Always 0: wrong zone (Holding instead of Input, or the other way round)."),
             B::H("Les compteurs de liaison restent mauvais", "Link counters stay bad"),
-            B::Li("Utilise « Remettre à zéro » dans « Réglages et état de la liaison » une fois le problème corrigé.", "Use “Reset” in “Link settings and status” once the problem is fixed."),
+            B::Li("Utilise « Remettre à zéro » dans le volet « Liaison » une fois le problème corrigé.", "Use “Reset” in the “Link” panel once the problem is fixed."),
             B::Tip("Le journal des échanges (⌘J / Ctrl+J) montre les trames exactes : compare-les avec la documentation de l'appareil.", "The exchange log (⌘J / Ctrl+J) shows the exact frames: compare them with the device documentation."),
         ],
     },
@@ -418,7 +418,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, st: &mut HelpState, keys: &[(String, 
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(egui::vec2(200.0, 480.0), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(200.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut st.query).hint_text(pick(lang, ("🔍 Rechercher…", "🔍 Search…"))).desired_width(200.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut st.query).align(egui::Align2::LEFT_CENTER).hint_text(pick(lang, ("🔍 Rechercher…", "🔍 Search…"))).desired_width(200.0));
             if st.focus_search {
                 r.request_focus();
                 st.focus_search = false;

@@ -5,6 +5,22 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - MINOR: new features and reworked ones.
 - PATCH: fixes and reliability only, nothing new.
 
+## Unreleased
+
+### Redesigned window
+- The look follows the system: accent colour, light or dark, and control shapes of macOS, Windows or Linux. View menu: same as the system, light or dark. The former "Aqua" and "Graphite" choices become "same as the system" and "dark".
+- The table puts the name, value, unit and trend first. Fields look like plain text until hovered; only errors carry a mark.
+- Clicking a row opens a panel on the right: value, trend, every reading of its registers, bits and settings. It replaces the readings window. Unlikely readings are greyed (a hint, not a verdict).
+- Outside the live view, the registers after the row are read only on request ("Also read the next registers").
+- The link card becomes one line of small cells, one per recent exchange; a click opens the "Link" panel.
+- One toolbar per device, which shows the selection tools when two or more rows are selected.
+- "Write" becomes "Read-only" / "Writing on", so the button always states the current mode.
+- Simple is the default mode for new installations; a mode already saved is kept.
+- An empty table and an empty project suggest the first steps.
+
+### Roadmap preview
+- View > "Roadmap preview (examples)", off by default: mock-ups of the official library, link diagnostics and field simulator. Made-up data, nothing is read, sent or saved.
+
 ## 0.3.0
 
 ### Device profiles

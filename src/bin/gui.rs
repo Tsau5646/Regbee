@@ -49,12 +49,11 @@ mod finder;
 mod profiles;
 #[path = "../gui/trend.rs"]
 mod trend;
+#[path = "../gui/system.rs"]
+mod system;
+#[path = "../gui/preview.rs"]
+mod preview;
 use aqua::{AquaUi, Gel};
-
-/// Border between the sidebar and the content (stronger than ordinary separators).
-fn rgb_line() -> Color32 {
-    style::pal().side_line
-}
 
 fn green() -> Color32 {
     crate::style::ok()
@@ -398,6 +397,23 @@ enum Confirm {
     NewProject,
 }
 
+/// Side panel: everything about the row clicked, or about the link.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Row,
+    Link,
+}
+
+/// Is this a value a sensor or a counter could give? Only used to grey out the other readings.
+fn plausible(v: &Value) -> bool {
+    let x = match v {
+        Value::Num(x) => x.abs(),
+        Value::Int(i) => i.unsigned_abs() as f64,
+        Value::Text(_) => return true,
+    };
+    x == 0.0 || (1e-3..=1e7).contains(&x)
+}
+
 /// "0.3 ms" for very short times, "42 ms" otherwise.
 fn fmt_ms(x: f64) -> String {
     if x < 10.0 {
@@ -405,6 +421,18 @@ fn fmt_ms(x: f64) -> String {
     } else {
         format!("{x:.0} ms")
     }
+}
+
+/// Last 20 requests, one honeycomb cell each, the most recent on the right.
+fn quality_cells(ui: &mut egui::Ui, d: &Diag, size: f32) -> egui::Response {
+    let step = size + 1.5;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(Diag::WIN as f32 * step, size + 3.0), egui::Sense::hover());
+    let pad = Diag::WIN - d.win.len();
+    for i in 0..Diag::WIN {
+        let c = if i < pad { style::pal().line } else if d.win[i - pad] { style::ok() } else { style::bad() };
+        ui.painter().add(aqua::cell_shape(rect.left_center() + egui::vec2((i as f32 + 0.5) * step, 0.0), size - 1.0, c));
+    }
+    resp.on_hover_text(tr("20 dernières requêtes (la plus récente à droite). Alerte si plus de 2 échecs ; elle se lève toute seule quand la fenêtre redevient propre.", "Last 20 requests (most recent on the right). Alert if more than 2 failures; it clears by itself when the window is clean again."))
 }
 
 fn responded(r: &CheckResult) -> bool {
@@ -565,7 +593,19 @@ struct App {
     hex_dec: DecodeSettings,
     prefs: Prefs,
     side_open: bool,
-    panel_open: bool,
+    /// Side panel shown, and what it is about.
+    side: Option<Side>,
+    /// Delete the row of the side panel (done with the table, where it can be undone).
+    del_row: Option<(u64, usize)>,
+    /// Read the registers after the row even without the live view (asked by a button).
+    peek_ask: bool,
+    page: preview::Page,
+    preview: preview::State,
+    /// Desktop settings (accent, dark), read again in a thread when the window gets the focus.
+    desktop: Arc<Mutex<system::Desktop>>,
+    os: style::Os,
+    look: Option<style::Pal>,
+    focused: bool,
     edit_conn: bool,
     keys_open: bool,
     help_open: bool,
@@ -665,7 +705,15 @@ impl App {
             hex_dec: DecodeSettings { dec2hex: false, bits: 32, kind: regbee::conv::NumKind::Float, order: ByteOrder::Abcd, scale: 1.0, offset: 0.0, dec_text: String::new(), expected: String::new(), tolerance: 0.001, skip: 0 },
             prefs,
             side_open: true,
-            panel_open: false,
+            side: None,
+            peek_ask: false,
+            del_row: None,
+            page: Default::default(),
+            preview: Default::default(),
+            desktop: Arc::new(Mutex::new(system::read())),
+            os: system::os(),
+            look: None,
+            focused: true,
             edit_conn: false,
             keys_open: false,
             help_open: false,
@@ -689,14 +737,37 @@ impl App {
         self.prefs.lang.pick(fr, en)
     }
 
-    fn apply_theme(&self, ctx: &egui::Context) {
-        style::apply(ctx, self.prefs.theme == Theme::Graphite);
+    /// Puts the right palette in use; called every frame, does nothing while nothing changes.
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.focused {
+            // the accent or the appearance may have been changed in the system settings meanwhile
+            let (desktop, ctx) = (self.desktop.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let d = system::read();
+                *desktop.lock().unwrap() = d;
+                ctx.request_repaint();
+            });
+        }
+        self.focused = focused;
+        let desktop = *self.desktop.lock().unwrap();
+        let dark = match self.prefs.theme {
+            Theme::Light => false,
+            Theme::Dark => true,
+            Theme::System => desktop.dark.or(ctx.system_theme().map(|t| t == egui::Theme::Dark)).unwrap_or(false),
+        };
+        let pal = style::palette(self.os, dark, desktop.accent);
+        if self.look != Some(pal) {
+            self.look = Some(pal);
+            style::apply(ctx, pal, self.prefs.theme == Theme::System);
+        }
     }
 
     fn set_prefs(&mut self, ctx: &egui::Context, lang: Lang, theme: Theme) {
         self.prefs.lang = lang;
         self.prefs.theme = theme;
         self.prefs.save();
+        self.look = None;
         self.apply_theme(ctx);
     }
 
@@ -1372,10 +1443,14 @@ impl App {
         });
     }
 
-    fn raw_window(&mut self, ctx: &egui::Context) {
+    /// Everything about one row: its value, its curve, its registers read in every way, its settings.
+    fn row_panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = &ui.ctx().clone();
         let target = self.raw_dlg.and_then(|(id, row)| {
             let c = self.project.device(id)?.table.get(row)?;
-            (!c.is_bit_zone()).then(|| (id, c.zone.clone(), c.address))
+            // out of the live view, opening a connection for the next registers is the user's choice
+            let live = self.live.as_ref().is_some_and(|l| l.dev == id && !l.once);
+            (!c.is_bit_zone() && (live || self.peek_ask)).then(|| (id, c.zone.clone(), c.address))
         });
         self.sync_peek(ctx, target);
         let Some((dev_id, row)) = self.raw_dlg else { return };
@@ -1387,12 +1462,14 @@ impl App {
         let own = regs.len();
         let peek = self.peek.as_ref().filter(|p| p.dev == dev_id && p.zone == chk.zone && p.address == chk.address);
         let peek_error = peek.and_then(|p| p.error.clone());
-        let reading = !chk.is_bit_zone() && peek.is_none_or(|p| p.regs.is_empty() && p.error.is_none());
-        if let Some(p) = peek.filter(|p| p.regs.len() > regs.len()) {
+        let reading = peek.is_some_and(|p| p.regs.is_empty() && p.error.is_none());
+        let ahead = peek.is_some_and(|p| p.regs.len() > own);
+        if let Some(p) = peek.filter(|_| ahead) {
             regs = p.regs.clone();
         }
+        let lang = self.prefs.lang;
         let mut read_again = false;
-        let base = self.project.device(dev_id).map(|d| d.conn.address_base.min(1) as usize).unwrap_or(0);
+        let base = self.project.device(dev_id).map(|d| d.conn.address_base.min(1)).unwrap_or(0);
         let pal = style::pal();
         let mut open = true;
         let mut apply: Option<(DataFormat, ByteOrder)> = None;
@@ -1400,154 +1477,174 @@ impl App {
         let layout = regbee::conv::int_layout(chk.format);
         let logical = regbee::conv::logical_from_regs(&regs, chk.format, chk.order);
         let can_write = chk.zone == "holding" && self.write_on.contains(&dev_id);
-        let mut show_bits = chk.bits;
         let mut toggled: Option<u32> = None;
-        OsWindow::new(format!("{} {}", tr("Lectures de la ligne", "Readings of row"), quoted(&chk.name))).id_salt("raw").open(&mut open).default_width(640.0).show(ctx, |ui| {
-            if regs.is_empty() {
-                let text = match &peek_error {
-                    Some(e) => format!("{} {e}", tr("Lecture impossible :", "Read failed:")),
-                    None if reading => tr("Lecture en cours…", "Reading…").to_string(),
-                    None => tr("Pas encore de lecture pour cette ligne : lance « Lire une fois » ou « Vue en direct ».", "No reading yet for this row: use “Read once” or “Live view”.").to_string(),
-                };
-                ui.label(RichText::new(text).color(grey()));
-                read_again = !chk.is_bit_zone() && !reading && ui.gel(tr("↻ Relire", "↻ Read again")).clicked();
-                return;
-            }
-            ui.label(RichText::new(tr("Clique sur une valeur pour l'appliquer à la ligne (format et ordre des octets). La valeur actuellement utilisée est en bleu.", "Click a value to apply it to the row (format and byte order). The value currently in use is in blue.")).small().color(grey()));
-            ui.add_space(6.0);
-            if !chk.is_bit_zone() {
-                ui.horizontal_wrapped(|ui| {
-                    let note = if reading {
-                        tr("Lecture des registres suivants…", "Reading the next registers…").to_string()
-                    } else if regs.len() > own {
-                        format!("{} {} {}", tr("La ligne lit", "The row reads"), own, tr("registre(s) : les suivants sont lus en plus, pour voir les lectures sur 32 et 64 bits.", "register(s): the following ones are read too, to show the 32- and 64-bit readings."))
-                    } else if let Some(e) = &peek_error {
-                        format!("{} {e}", tr("Registres suivants illisibles :", "Cannot read the next registers:"))
-                    } else {
-                        String::new()
-                    };
-                    if !note.is_empty() {
-                        ui.label(RichText::new(note).small().color(grey()));
-                    }
-                    read_again = ui.gel_small(tr("↻ Relire", "↻ Read again")).clicked();
+        let mut edited = chk.clone();
+        let mut enlarge = false;
+        let title = |ui: &mut egui::Ui, text: &str| {
+            ui.add_space(12.0);
+            ui.label(RichText::new(text).family(style::semibold()));
+        };
+
+        // ---- name, value, curve
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                open = !aqua::close_button(ui, false).on_hover_text(tr("Fermer le volet", "Close the panel")).clicked();
+                ui.scope(|ui| {
+                    style::quiet_fields(ui);
+                    ui.add(egui::TextEdit::singleline(&mut edited.name).align(egui::Align2::LEFT_CENTER).font(egui::TextStyle::Heading).margin(egui::Margin::symmetric(0, 3)).desired_width(f32::INFINITY));
                 });
+            });
+        });
+        let result = self.rt.get(&dev_id).and_then(|r| r.results.get(row));
+        match result {
+            Some(r) if r.ok => {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(r.value.as_deref().unwrap_or("—")).family(style::semibold()).size(26.0));
+                    ui.label(RichText::new(&chk.unit).size(15.0).color(grey()));
+                });
+            }
+            Some(r) => style::status_wrapped(ui, "✘", red(), &r.detail),
+            None => {
+                ui.label(RichText::new(tr("Pas encore lue : lance « Lire une fois » ou « Vue en direct ».", "Not read yet: use “Read once” or “Live view”.")).color(grey()));
+            }
+        }
+        if let Some(q) = self.rt.get(&dev_id).and_then(|r| r.history.get(&history::Key::of(&chk))).filter(|_| history::plottable(&chk)) {
+            ui.add_space(4.0);
+            enlarge = trend::sparkline(ui, q, lang, 54.0).clicked();
+        }
+
+        // ---- the same registers, read in every way
+        if !chk.is_bit_zone() {
+            title(ui, tr("Lire ces registres autrement", "Read these registers another way"));
+            if !regs.is_empty() {
+                ui.label(RichText::new(tr("Clique une valeur pour adopter son format. En gris : peu vraisemblable pour une mesure.", "Click a value to adopt its format. Greyed out: unlikely for a measurement.")).small().color(grey()));
                 ui.add_space(4.0);
             }
-            // ---- raw registers
-            ui.label(RichText::new(tr("Registres bruts", "Raw registers")).family(style::semibold()));
-            egui::Grid::new(("raw_regs", dev_id, row)).num_columns(4).spacing([18.0, 3.0]).show(ui, |ui| {
-                for h in [tr("Registre", "Register"), "Hex", tr("Décimal", "Decimal"), tr("Binaire", "Binary")] {
-                    ui.label(RichText::new(h).small().family(style::semibold()).color(grey()));
-                }
-                ui.end_row();
-                for (k, w) in regs.iter().enumerate() {
-                    ui.label(RichText::new(format!("{}", chk.address as usize + base + k)).monospace().color(grey()));
-                    ui.label(RichText::new(format!("{w:04X}")).monospace());
-                    ui.label(RichText::new(format!("{w}")).monospace());
-                    ui.label(RichText::new(format!("{:04b} {:04b} {:04b} {:04b}", w >> 12, (w >> 8) & 15, (w >> 4) & 15, w & 15)).monospace().color(grey()));
-                    ui.end_row();
-                }
-            });
-            // ---- bits of the value
-            ui.add_space(8.0);
-            ui.label(RichText::new(tr("Bits de la valeur (entrées / sorties TOR)", "Bits of the value (digital inputs / outputs)")).family(style::semibold()));
-            match (layout, logical) {
-                (Some((nb, _)), Some(l)) => {
-                    ui.gel_check(&mut show_bits, tr("Afficher cette ligne en bits dans la table", "Show this row as bits in the table"));
-                    toggled = bits::number_grid(ui, ("raw_bits", dev_id, row), l, nb, can_write, &|_| None);
-                    let note = if chk.zone != "holding" {
-                        tr("Lecture seule : seule la zone Holding (FC03) peut s'écrire.", "Read-only: only the Holding zone (FC03) can be written.")
-                    } else if !can_write {
-                        tr("Pour basculer un bit et l'écrire, active d'abord l'écriture (bouton « Écriture » en haut de l'appareil).", "To toggle a bit and write it, first enable writing (“Write” button at the top of the device).")
-                    } else {
-                        tr("Un clic sur un bit prépare l'écriture de la nouvelle valeur : tu la confirmes dans la fenêtre d'écriture.", "Clicking a bit prepares writing the new value: you confirm it in the write window.")
-                    };
-                    ui.label(RichText::new(note).small().color(if can_write { orange() } else { grey() }));
-                }
-                _ => {
-                    ui.label(RichText::new(tr("Disponible pour les formats entiers (8 à 64 bits) : choisis un format entier pour cette ligne.", "Available for integer formats (8 to 64 bits): choose an integer format for this row.")).small().color(grey()));
-                }
-            }
-            let cell = |ui: &mut egui::Ui, fmt: DataFormat, ord: ByteOrder, regs: &[u16], apply: &mut Option<(DataFormat, ByteOrder)>| {
-                let txt = match decode(regs, fmt, ord) {
-                    Ok(v) => v.to_string(),
-                    Err(_) => "—".to_string(),
-                };
-                let used = fmt == chk.format && ord == chk.order;
-                let mut b = Gel::new(RichText::new(txt).monospace().color(if used { pal.on_accent } else { pal.ink })).min_size(egui::vec2(110.0, 0.0));
-                if used {
-                    b = b.fill(pal.accent);
-                }
-                if ui.add(b).on_hover_text(tr("Utiliser ce format pour la ligne", "Use this format for the row")).clicked() {
+            let cell = |ui: &mut egui::Ui, w: f32, fmt: DataFormat, ord: ByteOrder, apply: &mut Option<(DataFormat, ByteOrder)>| {
+                let v = decode(&regs, fmt, ord);
+                let used = fmt == chk.format && (ord == chk.order || (fmt.regs() == Some(1) && ord == ByteOrder::Abcd && chk.order == ByteOrder::Cdab));
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+                let ink = if used { pal.on_accent } else if v.as_ref().is_ok_and(plausible) { pal.ink } else { pal.mute.gamma_multiply(0.75) };
+                let look = if used { aqua::Look::vivid(pal.gel_accent) } else if resp.hovered() { aqua::Look { fill: pal.sel, border: pal.accent } } else { aqua::Look { fill: pal.surface, border: pal.line } };
+                let p = ui.painter();
+                p.extend(aqua::gel_shapes(rect, 3.0, look));
+                let txt = v.map(|v| v.to_string()).unwrap_or_else(|_| "—".into());
+                // long 64-bit integers: smaller rather than cut
+                let size = if txt.len() as f32 * 7.2 > w - 8.0 { 10.0 } else { 12.0 };
+                p.with_clip_rect(rect).text(rect.right_center() - egui::vec2(6.0, 0.0), egui::Align2::RIGHT_CENTER, &txt, egui::FontId::monospace(size), ink);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{txt}\n{} {}, {}", tr("Utiliser", "Use"), fmt.label(), ord.label())).clicked() {
                     *apply = Some((fmt, ord));
                 }
             };
-            // ---- 16 bits
-            ui.add_space(8.0);
-            ui.label(RichText::new(tr("Lecture sur 16 bits (le registre n° 1)", "16-bit reading (register no. 1)")).family(style::semibold()));
-            egui::Grid::new(("raw16", dev_id, row)).num_columns(3).spacing([10.0, 4.0]).show(ui, |ui| {
-                ui.label(RichText::new(tr("Ordre", "Order")).small().family(style::semibold()).color(grey()));
-                ui.label(RichText::new("UInt16").small().family(style::semibold()).color(grey()));
-                ui.label(RichText::new("Int16").small().family(style::semibold()).color(grey()));
-                ui.end_row();
-                for (ord, name) in [(ByteOrder::Abcd, "AB · Big-endian"), (ByteOrder::Badc, "BA · Little-endian")] {
-                    ui.label(name);
-                    cell(ui, DataFormat::U16, ord, &regs, &mut apply);
-                    cell(ui, DataFormat::I16, ord, &regs, &mut apply);
-                    ui.end_row();
+            let grid = |ui: &mut egui::Ui, orders: &[(ByteOrder, &str)], heads: &[(&str, DataFormat)], apply: &mut Option<(DataFormat, ByteOrder)>| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                ui.spacing_mut().interact_size.y = 14.0;
+                let (lw, n) = (42.0, 3.0);
+                let w = ((ui.available_width() - lw - 4.0 * n) / n).floor();
+                ui.horizontal(|ui| {
+                    ui.add_space(lw + 4.0);
+                    for (h, _) in heads {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 14.0), egui::Sense::hover());
+                        ui.painter().text(r.right_center() - egui::vec2(6.0, 0.0), egui::Align2::RIGHT_CENTER, h, egui::FontId::proportional(11.0), pal.mute);
+                    }
+                });
+                for (ord, name) in orders {
+                    ui.horizontal(|ui| {
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(lw, 24.0), egui::Sense::hover());
+                        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, name, egui::FontId::monospace(12.0), pal.mute);
+                        resp.on_hover_text(ord.label());
+                        for (_, f) in heads {
+                            cell(ui, w, *f, *ord, apply);
+                        }
+                    });
+                }
+            };
+            const ORDERS: [(ByteOrder, &str); 4] = [(ByteOrder::Abcd, "ABCD"), (ByteOrder::Cdab, "CDAB"), (ByteOrder::Badc, "BADC"), (ByteOrder::Dcba, "DCBA")];
+            if !regs.is_empty() {
+                ui.scope(|ui| grid(ui, &[(ByteOrder::Abcd, "AB"), (ByteOrder::Badc, "BA")], &[("UInt16", DataFormat::U16), ("Int16", DataFormat::I16)], &mut apply));
+            }
+            if regs.len() >= 2 {
+                ui.add_space(4.0);
+                ui.scope(|ui| grid(ui, &ORDERS, &[("Float32", DataFormat::F32), ("UInt32", DataFormat::U32), ("Int32", DataFormat::I32)], &mut apply));
+            }
+            if regs.len() >= 4 {
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new(tr("Sur 64 bits (4 registres)", "On 64 bits (4 registers)")).id_salt(("raw64", dev_id)).default_open(chk.format.regs() == Some(4)).show_unindented(ui, |ui| {
+                    grid(ui, &ORDERS, &[("Float64", DataFormat::F64), ("UInt64", DataFormat::U64), ("Int64", DataFormat::I64)], &mut apply);
+                });
+            }
+            if !regs.is_empty() {
+                egui::CollapsingHeader::new(tr("Registres bruts", "Raw registers")).id_salt(("raw_regs", dev_id)).show_unindented(ui, |ui| {
+                    egui::Grid::new(("raw_grid", dev_id)).num_columns(4).spacing([14.0, 3.0]).show(ui, |ui| {
+                        for (k, w) in regs.iter().enumerate() {
+                            ui.label(RichText::new(format!("{}", chk.address as usize + base as usize + k)).monospace().color(grey()));
+                            ui.label(RichText::new(format!("{w:04X}")).monospace());
+                            ui.label(RichText::new(format!("{w}")).monospace());
+                            ui.label(RichText::new(format!("{:04b} {:04b} {:04b} {:04b}", w >> 12, (w >> 8) & 15, (w >> 4) & 15, w & 15)).monospace().color(grey()));
+                            ui.end_row();
+                        }
+                    });
+                    let ascii: String = regs.iter().flat_map(|w| w.to_be_bytes()).map(|b| if (0x20..0x7F).contains(&b) { b as char } else { '·' }).collect();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("ASCII").small().color(grey()));
+                        ui.label(RichText::new(ascii).monospace());
+                    });
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if reading {
+                    ui.spinner();
+                    ui.label(RichText::new(tr("Lecture en cours…", "Reading…")).small().color(grey()));
+                } else {
+                    if let Some(e) = &peek_error {
+                        ui.label(RichText::new(format!("{} {e}", tr("Registres suivants illisibles :", "Cannot read the next registers:"))).small().color(red()));
+                    }
+                    let label = if ahead { tr("↻ Relire", "↻ Read again") } else { tr("Lire aussi les registres suivants", "Also read the next registers") };
+                    read_again = regs.len() < 4 && !ahead && ui.gel_small(label).on_hover_text(tr("Lit jusqu'à 4 registres à partir de cette adresse, pour voir les valeurs sur 32 et 64 bits", "Reads up to 4 registers from this address, to show the 32- and 64-bit values")).clicked();
+                    if ahead {
+                        ui.label(RichText::new(format!("{} {own} {}", tr("La ligne lit", "The row reads"), tr("registre(s) ; les suivants sont lus en plus, tant que ce volet est ouvert.", "register(s); the next ones are read too, while this panel is open."))).small().color(grey()));
+                    }
                 }
             });
-            // ---- 32 bits
-            if regs.len() >= 2 {
-                ui.add_space(8.0);
-                ui.label(RichText::new(tr("Lecture sur 32 bits (registres 1 et 2)", "32-bit reading (registers 1 and 2)")).family(style::semibold()));
-                egui::Grid::new(("raw32", dev_id, row)).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
-                    ui.label(RichText::new(tr("Ordre", "Order")).small().family(style::semibold()).color(grey()));
-                    for h in ["Float32", "UInt32", "Int32"] {
-                        ui.label(RichText::new(h).small().family(style::semibold()).color(grey()));
-                    }
-                    ui.end_row();
-                    for ord in ByteOrder::ALL {
-                        ui.label(ord.label());
-                        cell(ui, DataFormat::F32, ord, &regs, &mut apply);
-                        cell(ui, DataFormat::U32, ord, &regs, &mut apply);
-                        cell(ui, DataFormat::I32, ord, &regs, &mut apply);
-                        ui.end_row();
-                    }
-                });
+            // ---- bits
+            if let (Some((nb, _)), Some(l)) = (layout, logical) {
+                title(ui, tr("Bits de la valeur", "Bits of the value"));
+                toggled = bits::number_grid(ui, ("raw_bits", dev_id), l, nb, can_write, &|_| None);
+                let note = if chk.zone != "holding" {
+                    tr("Lecture seule : seule la zone Holding (FC03) peut s'écrire.", "Read-only: only the Holding zone (FC03) can be written.")
+                } else if !can_write {
+                    tr("Pour basculer un bit, active d'abord l'écriture (en haut de l'appareil).", "To toggle a bit, enable writing first (at the top of the device).")
+                } else {
+                    tr("Un clic sur un bit prépare l'écriture : tu la confirmes ensuite.", "Clicking a bit prepares the write: you confirm it next.")
+                };
+                ui.label(RichText::new(note).small().color(if can_write { orange() } else { grey() }));
             }
-            // ---- 64 bits
-            if regs.len() >= 4 {
-                ui.add_space(8.0);
-                ui.label(RichText::new(tr("Lecture sur 64 bits (registres 1 à 4)", "64-bit reading (registers 1 to 4)")).family(style::semibold()));
-                egui::Grid::new(("raw64", dev_id, row)).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
-                    ui.label(RichText::new(tr("Ordre", "Order")).small().family(style::semibold()).color(grey()));
-                    for h in ["Float64", "UInt64", "Int64"] {
-                        ui.label(RichText::new(h).small().family(style::semibold()).color(grey()));
-                    }
-                    ui.end_row();
-                    for ord in ByteOrder::ALL {
-                        ui.label(ord.label());
-                        cell(ui, DataFormat::F64, ord, &regs, &mut apply);
-                        cell(ui, DataFormat::U64, ord, &regs, &mut apply);
-                        cell(ui, DataFormat::I64, ord, &regs, &mut apply);
-                        ui.end_row();
-                    }
-                });
-            } else if regs.len() < 2 {
-                ui.add_space(4.0);
-                ui.label(RichText::new(tr("Un seul registre lu : lis 2 ou 4 registres pour voir les lectures sur 32 et 64 bits.", "Only one register read: read 2 or 4 registers to see the 32- and 64-bit readings.")).small().color(grey()));
+        }
+
+        // ---- settings of the row
+        title(ui, tr("Réglages de la ligne", "Row settings"));
+        ui.add_space(2.0);
+        let groups = self.project.device(dev_id).map(|d| d.groups.clone()).unwrap_or_default();
+        table::row_form(ui, &mut edited, &groups, dev_id, row, self.prefs.addr_mode, base, lang);
+        ui.add_space(12.0);
+        if ui.gel(tr("Supprimer la ligne", "Delete the row")).clicked() {
+            self.del_row = Some((dev_id, row));
+        }
+        ui.add_space(8.0);
+        if edited != chk {
+            if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
+                *c = edited;
             }
-            // ---- ASCII
-            ui.add_space(8.0);
-            let ascii: String = regs.iter().flat_map(|w| w.to_be_bytes()).map(|b| if (0x20..0x7F).contains(&b) { b as char } else { '·' }).collect();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("ASCII").family(style::semibold()));
-                ui.label(RichText::new(ascii).monospace());
-            });
-        });
+            self.mark_dirty();
+            self.sync_live();
+        }
+        if enlarge {
+            self.trend_dlg = Some((dev_id, history::Key::of(&chk)));
+        }
         if read_again {
             self.peek = None;
+            self.peek_ask = true;
         }
         if let Some((f, o)) = apply {
             if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
@@ -1566,13 +1663,6 @@ impl App {
             if !inside.is_empty() {
                 self.status += &format!(" · {} {}", tr("à supprimer sans doute, déjà compris dans cette valeur :", "probably to delete, already part of this value:"), inside.join(", "));
             }
-        }
-        if show_bits != chk.bits {
-            if let Some(c) = self.project.device_mut(dev_id).and_then(|d| d.table.get_mut(row)) {
-                c.bits = show_bits;
-                c.bit = None;
-            }
-            self.mark_dirty();
         }
         if let (Some(i), Some(l)) = (toggled, logical) {
             let one = Check { bits: true, bit: Some(i as u8), ..chk.clone() };
@@ -1617,7 +1707,7 @@ impl App {
                 ui.label(RichText::new(format!("{} {}. {}", t("⚠ L'écriture est désactivée pour", "⚠ Writing is disabled for"), quoted(&dev.name), t("Écrire peut modifier le fonctionnement de l'équipement, voire arrêter un procédé : ne jamais utiliser sur un équipement en production.", "Writing can change how the equipment works, even stop a process: never use on production equipment."))).color(red));
                 ui.add_space(4.0);
                 ui.label(format!("{} {WRITE_WORD}. {}", t("Pour l'activer, tape le mot", "To enable it, type the word"), t("Ensuite un clic sur une valeur (soulignée en rouge) suffit pour l'écrire sur cet appareil, avec confirmation, jusqu'à ce que tu désactives l'écriture (elle est aussi coupée à la fermeture du projet).", "After that, a click on a value (underlined in red) is enough to write it to this device, with confirmation, until you disable writing (it is also switched off when the project closes).")));
-                let gr = ui.add(egui::TextEdit::singleline(&mut dlg.gate).hint_text(WRITE_WORD).desired_width(200.0));
+                let gr = ui.add(egui::TextEdit::singleline(&mut dlg.gate).align(egui::Align2::LEFT_CENTER).hint_text(WRITE_WORD).desired_width(200.0));
                 if dlg.gate.is_empty() {
                     gr.request_focus();
                 }
@@ -1658,7 +1748,7 @@ impl App {
             } else if dlg.steps.is_none() {
                 ui.horizontal(|ui| {
                     ui.label(t("Valeur à écrire :", "Value to write:"));
-                    let r = ui.add(egui::TextEdit::singleline(&mut dlg.text).desired_width(140.0));
+                    let r = ui.add(egui::TextEdit::singleline(&mut dlg.text).align(egui::Align2::LEFT_CENTER).desired_width(140.0));
                     if !c.unit.is_empty() {
                         ui.label(&c.unit);
                     }
@@ -1947,7 +2037,7 @@ impl App {
                 }
                 ui.separator();
                 let theme = self.prefs.theme;
-                for (th, fr, en) in [(Theme::Aqua, "Apparence : Aqua (bleu)", "Appearance: Aqua (blue)"), (Theme::Graphite, "Apparence : Graphite", "Appearance: Graphite")] {
+                for (th, fr, en) in [(Theme::System, "Apparence : comme le système", "Appearance: same as the system"), (Theme::Light, "Apparence : claire", "Appearance: light"), (Theme::Dark, "Apparence : sombre", "Appearance: dark")] {
                     if ui.choice_label(theme == th, t(fr, en)).clicked() {
                         self.set_prefs(&ctx, lang, th);
                         ui.close();
@@ -1959,6 +2049,13 @@ impl App {
                         self.set_prefs(&ctx, l, theme);
                         ui.close();
                     }
+                }
+                ui.separator();
+                if ui.choice_label(self.prefs.preview, t("Aperçu de la feuille de route (exemples)", "Roadmap preview (examples)")).clicked() {
+                    self.prefs.preview = !self.prefs.preview;
+                    self.prefs.save();
+                    self.page = Default::default();
+                    ui.close();
                 }
             });
             ui.menu_button(t("Appareil", "Device"), |ui| {
@@ -2052,7 +2149,6 @@ impl App {
         self.report_window(ctx);
         self.compare_window(ctx);
         self.write_window(ctx);
-        self.raw_window(ctx);
         if self.about_open {
             let mut open = true;
             OsWindow::new(t("À propos de Regbee", "About Regbee")).open(&mut open).resizable(false).show(ctx, |ui| {
@@ -2069,89 +2165,206 @@ impl App {
     }
 
     fn list_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading(tr("Appareils", "Devices"));
         ui.horizontal(|ui| {
-            if ui.gel(tr("+ Ajouter", "+ Add")).clicked() {
+            ui.heading(tr("Appareils", "Devices"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!self.project.devices.is_empty(), Gel::new("↻").small()).on_hover_text(tr("Vérifier tous : teste si chaque appareil répond", "Check all: tests whether each device answers")).clicked() {
+                    self.ping_all(ctx);
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            if ui.add(Gel::new(tr("+ Ajouter", "+ Add")).min_size(egui::vec2(w, 0.0))).clicked() {
                 self.add_open = true;
             }
-            if ui.gel(tr("Scanner", "Scan")).clicked() {
+            if ui.add(Gel::new(tr("Scanner", "Scan")).min_size(egui::vec2(w, 0.0))).on_hover_text(tr("Cherche des appareils sur le réseau ou le port série", "Looks for devices on the network or the serial port")).clicked() {
                 self.scan_open = true;
             }
         });
-        if ui.add_enabled(!self.project.devices.is_empty(), Gel::new(tr("Vérifier tous", "Check all"))).on_hover_text(tr("Teste si chaque appareil répond", "Tests whether each device answers")).clicked() {
-            self.ping_all(ctx);
-        }
-        ui.separator();
-        if self.project.devices.is_empty() {
-            ui.label(RichText::new(tr("Aucun appareil.\nAjoute-en un à la main ou lance un scan.", "No device.\nAdd one by hand or run a scan.")).color(grey()));
-        }
+        ui.add_space(6.0);
+        let tools_h = 3.0 * (ui.spacing().interact_size.y + 2.0) + 14.0;
+        let list_h = (ui.available_height() - tools_h).max(60.0);
         let mut pick = None;
         let mut del_dev = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             let pal = style::pal();
             for d in &self.project.devices {
                 let st = self.status_of(d.id);
-                let sel = self.selected == Some(d.id);
-                let fill = if sel { pal.sel } else { pal.surface };
-                let stroke = if sel { egui::Stroke::new(1.5, pal.accent) } else { egui::Stroke::new(1.0, pal.line) };
-                let mut x_resp = None;
-                let inner = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                let sel = self.selected == Some(d.id) && self.page == preview::Page::Device;
+                let slot = ui.painter().add(egui::Shape::Noop);
+                let mut on_x = false;
+                let inner = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        aqua::dot(ui, st.color(), 11.0);
-                        ui.label(RichText::new(&d.name).family(style::semibold()));
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let hot = ui.rect_contains_pointer(ui.max_rect().expand(8.0));
+                    let line = egui::vec2(ui.available_width(), 20.0);
+                    ui.allocate_ui_with_layout(line, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        aqua::dot(ui, st.color(), 10.0).on_hover_text(st.label());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            x_resp = Some(aqua::close_button(ui).on_hover_text(tr("Supprimer l'appareil", "Delete the device")));
+                            if sel || hot {
+                                let x = aqua::close_button(ui, true).on_hover_text(tr("Supprimer l'appareil", "Delete the device"));
+                                on_x = x.hovered();
+                                if x.clicked() {
+                                    del_dev = Some(d.id);
+                                }
+                            }
+                            if self.live.as_ref().is_some_and(|l| l.dev == d.id && !l.once) {
+                                ui.label(RichText::new(tr("en direct", "live")).small().color(green()));
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(&d.name).family(style::semibold())).selectable(false).truncate());
+                            });
                         });
                     });
-                    ui.label(RichText::new(format!("{} · {} {}", st.label(), d.table.len(), tr("ligne(s)", "row(s)"))).small().color(st.color()));
                     // serial: adapter name (e.g. "FTDI USB-RS485 (USB)") rather than /dev/cu.usbserial-…
                     let usb = (d.conn.link == Link::Serial).then(|| self.port_labels.get(&d.conn.serial)).flatten();
-                    match usb {
-                        Some(n) => {
-                            ui.label(RichText::new(d.conn.label().replacen(&d.conn.serial, n, 1)).small().color(grey())).on_hover_text(&d.conn.serial);
-                        }
-                        None => {
-                            ui.label(RichText::new(d.conn.label()).small().color(grey()));
-                        }
-                    }
+                    let link = usb.map(|n| d.conn.label().replacen(&d.conn.serial, n, 1)).unwrap_or_else(|| d.conn.label());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = 14.0;
+                        ui.add_space(20.0);
+                        let (text, color) = if st == Status::Offline { (format!("{} · {link}", st.label()), red()) } else { (link, grey()) };
+                        ui.add(egui::Label::new(RichText::new(text).small().color(color)).selectable(false).truncate());
+                    });
                 });
-                let on_x = x_resp.as_ref().is_some_and(|r| r.hovered() || r.clicked());
-                if x_resp.as_ref().is_some_and(|r| r.clicked()) {
-                    del_dev = Some(d.id);
+                let rect = inner.response.rect;
+                let r = ui.interact(rect, ui.scope_id().with(("dev", d.id)), egui::Sense::hover());
+                let over = r.contains_pointer() && !on_x;
+                if sel || over {
+                    let fill = if sel { pal.head.lerp_to_gamma(pal.gel_accent, if pal.dark { 0.34 } else { 0.16 }) } else { pal.head.lerp_to_gamma(pal.ink, 0.06) };
+                    let mut v = vec![egui::Shape::rect_filled(rect, pal.r, fill)];
+                    if sel && pal.os == style::Os::Windows {
+                        // Windows marks the current item with a short bar
+                        v.push(egui::Shape::rect_filled(egui::Rect::from_center_size(rect.left_center() + egui::vec2(1.5, 0.0), egui::vec2(3.0, 18.0)), 1.5, pal.gel_accent));
+                    }
+                    ui.painter().set(slot, egui::Shape::Vec(v));
                 }
-                let over = ui.rect_contains_pointer(inner.response.rect) && !on_x;
                 if over {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if !sel {
-                        ui.painter().rect_stroke(inner.response.rect, 8.0, egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
-                    }
                     if ui.input(|i| i.pointer.primary_clicked()) {
                         pick = Some(d.id);
                     }
                 }
-                ui.add_space(6.0);
             }
         });
+        ui.separator();
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let lang = self.prefs.lang;
+        let entry = |ui: &mut egui::Ui, on: bool, text: &str, right: &str| {
+            let r = ui.scope(|ui| {
+                ui.set_width(ui.available_width());
+                let b = egui::Button::selectable(on, text).right_text(RichText::new(right).small().color(grey())).min_size(egui::vec2(ui.available_width(), 0.0));
+                ui.add(b)
+            });
+            r.inner.clicked()
+        };
+        if self.prefs.preview {
+            for (p, version) in [(preview::Page::Library, "0.4"), (preview::Page::Diagnostic, "0.5"), (preview::Page::Simulator, "0.6")] {
+                if entry(ui, self.page == p, p.short(lang), &format!("{} {version}", tr("aperçu", "preview"))) {
+                    self.page = p;
+                }
+            }
+        } else {
+            if entry(ui, false, tr("Profils d'équipements", "Device profiles"), "") {
+                self.profiles.open();
+            }
+            if entry(ui, false, tr("Décodeur de trame", "Frame decoder"), "") {
+                self.hex_open = true;
+            }
+            if entry(ui, self.journal_open, tr("Journal des échanges", "Exchange log"), &shortcut_text(ctx, &SC_JOURNAL)) {
+                self.journal_open = !self.journal_open;
+            }
+        }
         if let Some(id) = del_dev {
             self.confirm = Some(Confirm::DeleteDevice(id));
         }
         if let Some(id) = pick {
-            self.selected = Some(id);
+            self.page = preview::Page::Device;
+            if self.selected != Some(id) {
+                self.selected = Some(id);
+                self.raw_dlg = None;
+            }
+        }
+    }
+
+    /// First screen, without any device: the two ways to start, and how to practise.
+    fn welcome_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space((ui.available_height() * 0.18).max(20.0));
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(460.0);
+            style::logo(ui, 72.0);
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr("Quel appareil veux-tu explorer ?", "Which device do you want to explore?")).family(style::semibold()).size(22.0));
+            ui.add_space(10.0);
+            let size = egui::vec2(400.0, 38.0);
+            if ui.add(Gel::new(tr("Je connais son adresse", "I know its address")).primary().min_size(size)).clicked() {
+                self.add_open = true;
+            }
+            if ui.add(Gel::new(tr("Le chercher sur le réseau ou le port série", "Look for it on the network or the serial port")).min_size(size)).clicked() {
+                self.scan_open = true;
+            }
+            if ui.add(Gel::new(tr("Ouvrir un projet enregistré…", "Open a saved project…")).min_size(size)).clicked() {
+                self.open_project();
+            }
+            ui.add_space(10.0);
+            ui.label(RichText::new(tr("Sans matériel : lance « regbee sim » dans un terminal, puis ajoute 127.0.0.1, port 5020.", "Without hardware: run “regbee sim” in a terminal, then add 127.0.0.1, port 5020.")).small().color(grey()));
+        });
+    }
+
+    /// Side panel of the selected device: its row, or its link.
+    fn side_ui(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.side {
+            Some(Side::Link) => self.link_panel(ui),
+            _ => self.row_panel(ui),
+        });
+    }
+
+    fn link_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(mut dev) = self.selected.and_then(|id| self.project.device(id)).cloned() else { return };
+        let id = dev.id;
+        ui.horizontal(|ui| {
+            ui.heading(tr("Liaison", "Link"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if aqua::close_button(ui, false).on_hover_text(tr("Fermer le volet", "Close the panel")).clicked() {
+                    self.side = None;
+                }
+            });
+        });
+        let (summary, color) = self.link_summary();
+        ui.label(RichText::new(summary).color(color));
+        if let Some(idn) = &dev.identity {
+            ui.label(RichText::new(format!("{} {idn}", tr("Identification :", "Identification:"))).color(grey()));
+        }
+        ui.add_space(8.0);
+        let before = dev.conn.clone();
+        let mut edit = self.edit_conn;
+        let reset = self.config_panel(ui, &mut dev.conn, id, &mut edit);
+        self.edit_conn = edit;
+        if reset {
+            if let Some(rt) = self.rt.get_mut(&id) {
+                rt.diag = Diag::default();
+            }
+        }
+        if dev.conn != before {
+            // another connection may reach another device: its curves start again
+            if let Some(rt) = self.rt.get_mut(&id) {
+                rt.history.clear();
+            }
+            if let Some(d) = self.project.device_mut(id) {
+                d.conn = dev.conn;
+            }
+            self.mark_dirty();
         }
     }
 
     fn device_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some(id) = self.selected else {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| {
-                ui.heading(tr("Aucun appareil sélectionné", "No device selected"));
-                ui.label(tr("Ajoute un appareil (« Ajouter ») ou lance un scan (« Scanner »), puis clique dessus dans la liste.", "Add a device (“Add”) or run a scan (“Scan”), then click it in the list."));
-            });
+            self.welcome_ui(ui);
             return;
         };
         let Some(orig) = self.project.device(id).cloned() else {
-            self.selected = None;
+            self.selected = self.project.devices.first().map(|d| d.id);
             return;
         };
         let mut dev = orig.clone();
@@ -2161,10 +2374,10 @@ impl App {
         if self.write_on.contains(&id) {
             let mut off = false;
             let lang = self.prefs.lang;
-            egui::Frame::new().fill(Color32::from_rgb(170, 30, 30)).inner_margin(6.0).corner_radius(6.0).show(ui, |ui| {
+            egui::Frame::new().fill(Color32::from_rgb(170, 30, 30)).inner_margin(egui::Margin::symmetric(10, 4)).corner_radius(style::pal().r).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} {} {}", lang.pick("⚠ ÉCRITURE ACTIVE sur", "⚠ WRITE MODE ON for"), quoted(&dev.name), lang.pick("— ne jamais utiliser sur un équipement en production. Chaque écriture demande une confirmation.", "— never use on production equipment. Every write asks for confirmation."))).color(Color32::WHITE).strong());
+                    ui.label(RichText::new(format!("{} {} {}", lang.pick("⚠ Écriture active sur", "⚠ Writing enabled for"), quoted(&dev.name), lang.pick(": jamais sur un équipement en production.", ": never on production equipment."))).color(Color32::WHITE).strong());
                     if ui.gel(lang.pick("Désactiver", "Disable")).clicked() {
                         off = true;
                     }
@@ -2177,149 +2390,107 @@ impl App {
             }
         }
 
+        // Title: the device on the left, what can be done with it on the right
+        let w_on = self.write_on.contains(&id);
         ui.horizontal(|ui| {
-            aqua::dot(ui, st.color(), 18.0);
-            ui.add(egui::TextEdit::singleline(&mut dev.name).font(egui::TextStyle::Heading).desired_width(320.0));
-            aqua::pill(ui, st.label(), st.color());
-            if let Some(e) = self.rt.get(&id).and_then(|r| r.error.clone()) {
-                ui.label(RichText::new(format!("— {e}")).color(red()));
-            }
+            aqua::dot(ui, st.color(), 15.0).on_hover_text(st.label());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if w_on { self.t("Écriture active", "Writing on") } else { self.t("Lecture seule", "Read-only") };
+                let mut b = Gel::new(label);
+                if w_on {
+                    b = b.stop();
+                }
+                let tip = if w_on { self.t("Cliquer pour revenir en lecture seule", "Click to go back to read-only") } else { self.t("Cliquer pour activer l'écriture sur cet appareil", "Click to enable writing on this device") };
+                if ui.add(b).on_hover_text(tip).clicked() {
+                    if w_on {
+                        self.write_on.remove(&id);
+                        self.status = format!("{} {}", tr("Écriture désactivée pour", "Writing disabled for"), quoted(&dev.name));
+                    } else {
+                        self.write_dlg = Some(WriteDlg { dev: id, check: None, text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
+                    }
+                }
+                ui.separator();
+                if ui.add(egui::DragValue::new(&mut self.interval_s).range(0.2..=60.0).speed(0.1).suffix(" s")).on_hover_text(tr("Vue en direct : une lecture toutes les…", "Live view: one reading every…")).changed() {
+                    if let Some(l) = &self.live {
+                        l.interval_ms.store((self.interval_s * 1000.0) as u64, Ordering::Relaxed);
+                    }
+                }
+                if live_here {
+                    if ui.gel(tr("■ Arrêter", "■ Stop")).on_hover_text(tr("Arrêter la vue en direct", "Stop the live view")).clicked() {
+                        self.stop_live();
+                    }
+                } else if ui.add(Gel::new(tr("▶ Vue en direct", "▶ Live view")).primary()).clicked() {
+                    self.start_live(ctx, id, false);
+                }
+                if ui.add_enabled(!live_here, Gel::new(tr("Lire une fois", "Read once"))).clicked() {
+                    self.start_live(ctx, id, true);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    style::quiet_fields(ui);
+                    ui.add(egui::TextEdit::singleline(&mut dev.name).align(egui::Align2::LEFT_CENTER).font(egui::TextStyle::Heading).margin(egui::Margin::symmetric(2, 2)).desired_width(f32::INFINITY));
+                });
+            });
         });
-        if let Some(idn) = &dev.identity {
-            ui.label(RichText::new(format!("{} {idn}", tr("Identification :", "Identification:"))).color(grey()));
-        }
-        let mut reset_diag = false;
+        // Link in one line; a click opens the details beside the table
         {
             let pal = style::pal();
             let checks = dev.conn.check(&self.serial_ports);
             let (bad, warn) = (checks.iter().filter(|c| c.level == Level::Bad).count(), checks.iter().filter(|c| c.level == Level::Warn).count());
-            let (sum_icon, summary, sum_col) = if bad > 0 {
-                ("✘", format!("{bad} {}", tr("à corriger", "to fix")), red())
-            } else if warn > 0 {
-                ("!", format!("{warn} {}", tr("à vérifier", "to check")), orange())
-            } else {
-                ("✔", tr("cohérents", "consistent").to_string(), green())
-            };
-            let open = self.panel_open;
-            let mut toggle = false;
-            let mut edit_after = self.edit_conn;
-            egui::Frame::new().fill(pal.surface).stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(12).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let head = egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 9)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(if open { "▾" } else { "▸" }).color(pal.accent));
-                        ui.label(RichText::new(tr("Réglages et état de la liaison", "Link settings and status")).family(style::semibold()));
-                        style::status_icon(ui, sum_icon, sum_col);
-                        ui.label(RichText::new(summary).small().color(sum_col));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(if open { tr("Masquer", "Hide") } else { tr("Afficher", "Show") }).small().family(style::semibold()).color(pal.accent));
-                        });
-                    });
-                });
-                let r = ui.interact(head.response.rect, ui.scope_id().with("panel_head"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if r.clicked() {
-                    toggle = true;
+            let on = self.side == Some(Side::Link);
+            let slot = ui.painter().add(egui::Shape::Noop);
+            let line = ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 20.0;
+                ui.add_space(6.0);
+                let quiet = |ui: &mut egui::Ui, t: String, c: Color32| {
+                    ui.add(egui::Label::new(RichText::new(t).color(c)).selectable(false).truncate());
+                };
+                if bad > 0 {
+                    style::status_icon(ui, "✘", red());
+                    quiet(ui, format!("{bad} {}", tr("réglage(s) à corriger", "setting(s) to fix")), red());
+                } else if warn > 0 {
+                    style::status_icon(ui, "!", orange());
+                    quiet(ui, format!("{warn} {}", tr("réglage(s) à vérifier", "setting(s) to check")), orange());
                 }
-                if open {
-                    ui.painter().hline(head.response.rect.x_range(), head.response.rect.max.y, egui::Stroke::new(1.0, pal.line));
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let mut edit = self.edit_conn;
-                        reset_diag = self.config_panel(ui, &mut dev.conn, id, &mut edit);
-                        edit_after = edit;
-                    });
+                let rt = self.rt.get(&id);
+                if let Some(d) = rt.map(|r| &r.diag).filter(|d| !d.win.is_empty()) {
+                    quality_cells(ui, d, 8.0);
+                    if d.n_avg > 0 {
+                        quiet(ui, fmt_ms(d.last_avg_ms), grey());
+                    }
+                    if d.unstable() {
+                        quiet(ui, format!("{} {} {} {}", tr("liaison instable :", "unstable link:"), d.fails(), tr("échecs sur", "failures out of"), d.win.len()), red());
+                    }
                 }
+                match rt.and_then(|r| r.error.clone()) {
+                    Some(e) => quiet(ui, e, red()),
+                    None if st == Status::Online => quiet(ui, dev.conn.label(), grey()),
+                    None => {
+                        let (t, c) = self.link_summary();
+                        quiet(ui, t, c);
+                    }
+                }
+                ui.label(RichText::new(if on { "▾" } else { "▸" }).color(pal.accent));
             });
-            self.edit_conn = edit_after;
-            if toggle {
-                self.panel_open = !self.panel_open;
+            let rect = line.response.rect;
+            let r = ui.interact(rect, ui.scope_id().with("link_line"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Réglages et état de la liaison", "Link settings and status"));
+            if r.hovered() || on {
+                ui.painter().set(slot, egui::Shape::rect_filled(rect, pal.r, pal.widget_bg));
+            }
+            if r.clicked() {
+                self.side = if on { None } else { Some(Side::Link) };
             }
         }
-        // Wraps onto two lines when the window is narrow (longer labels in French)
-        ui.horizontal_wrapped(|ui| {
-            if live_here {
-                if ui.add(Gel::new(tr("■ Arrêter la vue en direct", "■ Stop the live view")).stop()).clicked() {
-                    self.stop_live();
-                }
-                aqua::dot(ui, green(), 10.0);
-                ui.label(RichText::new(tr("EN DIRECT", "LIVE")).color(green()).strong());
-            } else if ui.add(Gel::new(tr("▶ Vue en direct", "▶ Live view")).go()).clicked() {
-                self.start_live(ctx, id, false);
-            }
-            if ui.add_enabled(!live_here, Gel::new(tr("Lire une fois", "Read once"))).clicked() {
-                self.start_live(ctx, id, true);
-            }
-            ui.label(tr("rafraîchir toutes les", "refresh every"));
-            if ui.add(egui::DragValue::new(&mut self.interval_s).range(0.2..=60.0).speed(0.1).suffix(" s")).changed() {
-                if let Some(l) = &self.live {
-                    l.interval_ms.store((self.interval_s * 1000.0) as u64, Ordering::Relaxed);
-                }
-            }
-            ui.separator();
-            let w_on = self.write_on.contains(&id);
-            let wlabel = if w_on { RichText::new(self.t("Écriture ACTIVE", "Write ACTIVE")).color(Color32::WHITE).strong() } else { RichText::new(self.t("Écriture", "Write")) };
-            let mut wbtn = Gel::new(wlabel);
-            if w_on {
-                wbtn = wbtn.stop();
-            }
-            if ui.add(wbtn).on_hover_text(self.t("Lecture seule par défaut : active l'écriture appareil par appareil", "Read-only by default: enable writing device by device")).clicked() {
-                if w_on {
-                    self.write_on.remove(&id);
-                    self.status = format!("{} {}", tr("Écriture désactivée pour", "Writing disabled for"), quoted(&dev.name));
-                } else {
-                    self.write_dlg = Some(WriteDlg { dev: id, check: None, text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
-                }
-            }
-            ui.gel_popover(self.t("Groupes", "Groups"), |ui| {
-                table::groups_editor(ui, &mut dev, self.prefs.lang);
-            });
-            ui.gel_menu(tr("+ Ajouter des lignes", "+ Add rows"), |ui| {
-                if ui.gel(tr("Une ligne manuelle", "One manual row")).clicked() {
-                    let n = dev.table.len() + 1;
-                    dev.table.push(new_check(n));
-                    ui.close();
-                }
-                if ui.gel(tr("Importer un fichier CSV…", "Import a CSV file…")).clicked() {
-                    ui.close();
-                    self.import_csv_for(id);
-                }
-                if ui.gel(tr("Scanner la table de l'appareil…", "Scan the device table…")).clicked() {
-                    self.explore = Some(id);
-                    ui.close();
-                }
-                if ui.gel(tr("Appliquer un profil…", "Apply a profile…")).clicked() {
-                    self.profiles.open();
-                    ui.close();
-                }
-                if ui.add_enabled(!dev.table.is_empty(), Gel::new(tr("Enregistrer cette table comme profil…", "Save this table as a profile…"))).clicked() {
-                    self.profiles.save_table(Profile::from_device(&dev.name, &dev));
-                    ui.close();
-                }
-            });
-        });
-
-        // Summary
-        let res = self.rt.get(&id).map(|r| r.results.as_slice()).unwrap_or(&[]);
-        let ok = res.iter().filter(|r| r.ok).count();
-        let ko = res.iter().filter(|r| !r.ok).count();
-        ui.horizontal(|ui| {
-            ui.strong(format!("{} {} {}", tr("Table d'échange :", "Exchange table:"), dev.table.len(), tr("ligne(s)", "row(s)")));
-            if !res.is_empty() {
-                style::status_text(ui, "✔", green(), ok.to_string(), true);
-                if ko > 0 {
-                    style::status_text(ui, "✘", red(), ko.to_string(), true);
-                }
-                if let Some(t) = self.rt.get(&id).and_then(|r| r.last) {
-                    ui.label(RichText::new(format!("{} {}", tr("dernière lecture", "last read"), ago(t.elapsed().as_secs()))).color(grey()));
-                }
-            }
-        });
-        ui.separator();
+        ui.add_space(4.0);
+        // a copy: the menus below need the rest of the app
+        let res = self.rt.get(&id).map(|r| r.results.clone()).unwrap_or_default();
+        let res = res.as_slice();
 
         // Selection of rows
         self.sel.follow(id, dev.table.len());
         let mut delete: Option<std::collections::BTreeSet<usize>> = None;
+        if let Some((_, row)) = self.del_row.take().filter(|(d, _)| *d == id) {
+            delete = Some([row].into());
+        }
         let mut undo = false;
         let can_undo = self.undo.last().is_some_and(|r| r.dev == id);
         // keys act on the rows only when no field is being typed in
@@ -2340,73 +2511,87 @@ impl App {
             }
             undo |= z;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.gel_popover(tr("Sélectionner", "Select"), |ui| {
-                let n = dev.table.len();
-                ui.horizontal(|ui| {
-                    if ui.gel(tr("Tout", "All")).clicked() {
-                        self.sel.set(0..n);
+        let picked = self.sel.rows.len();
+        let mut adding = false;
+        let (cols, hidden) = table::resolve_cols(self.prefs.ui_mode, &self.prefs.custom_cols, self.prefs.hide_empty, &dev, res);
+        // One bar: the tools of the table, or those of the selected rows
+        ui.horizontal(|ui| {
+            if picked < 2 {
+                self.add_menu(ui, &mut dev, &mut adding);
+                self.columns_menu(ui, &hidden);
+                ui.gel_popover(self.t("Groupes", "Groups"), |ui| {
+                    if !dev.groups.is_empty() {
+                        ui.gel_check(&mut self.grouped, tr("Ranger les lignes par groupe", "Arrange the rows by group"));
+                        if self.grouped {
+                            ui.horizontal(|ui| {
+                                if ui.gel_small(tr("Tout plier", "Fold all")).clicked() {
+                                    self.folded.extend(dev.groups.iter().map(|g| (id, g.name.clone())).chain([(id, String::new())]));
+                                }
+                                if ui.gel_small(tr("Tout déplier", "Unfold all")).clicked() {
+                                    self.folded.retain(|(d, _)| *d != id);
+                                }
+                            });
+                        }
+                        ui.separator();
                     }
-                    if ui.gel(tr("Rien", "None")).clicked() {
-                        self.sel.clear();
-                    }
-                    if ui.gel(tr("Inverser", "Invert")).clicked() {
-                        let rows: Vec<usize> = (0..n).filter(|i| !self.sel.rows.contains(i)).collect();
-                        self.sel.set(rows);
-                    }
+                    table::groups_editor(ui, &mut dev, self.prefs.lang);
                 });
-                ui.horizontal(|ui| {
-                    if ui.gel(tr("Valeur à 0", "Value 0")).clicked() {
-                        self.sel.set(select::zero_rows(&dev.table, res));
-                    }
-                    if ui.gel(tr("En erreur", "In error")).clicked() {
-                        let rows: Vec<usize> = res.iter().enumerate().filter(|(_, r)| !r.ok && res.len() == n).map(|(i, _)| i).collect();
-                        self.sel.set(rows);
-                    }
-                });
-                if !dev.groups.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(tr("Groupe :", "Group:"));
-                        for g in &dev.groups {
-                            if ui.gel_small(g.name.clone()).clicked() {
-                                let rows: Vec<usize> = dev.table.iter().enumerate().filter(|(_, c)| c.group == g.name).map(|(i, _)| i).collect();
-                                self.sel.set(rows);
-                            }
+                ui.gel_popover(tr("Sélectionner", "Select"), |ui| {
+                    let n = dev.table.len();
+                    ui.horizontal(|ui| {
+                        if ui.gel(tr("Tout", "All")).clicked() {
+                            self.sel.set(0..n);
+                        }
+                        if ui.gel(tr("Rien", "None")).clicked() {
+                            self.sel.clear();
+                        }
+                        if ui.gel(tr("Inverser", "Invert")).clicked() {
+                            let rows: Vec<usize> = (0..n).filter(|i| !self.sel.rows.contains(i)).collect();
+                            self.sel.set(rows);
                         }
                     });
-                }
-                ui.separator();
-                let c = &mut self.criteria;
-                ui.horizontal(|ui| {
-                    ui.label("Zone");
-                    for (z, label) in [("", tr("Toutes", "All")), ("holding", "Holding"), ("input", "Input"), ("coil", "Coil"), ("discrete", "Discrete")] {
-                        ui.choice_value(&mut c.zone, z.to_string(), label);
+                    ui.horizontal(|ui| {
+                        if ui.gel(tr("Valeur à 0", "Value 0")).clicked() {
+                            self.sel.set(select::zero_rows(&dev.table, res));
+                        }
+                        if ui.gel(tr("En erreur", "In error")).clicked() {
+                            let rows: Vec<usize> = res.iter().enumerate().filter(|(_, r)| !r.ok && res.len() == n).map(|(i, _)| i).collect();
+                            self.sel.set(rows);
+                        }
+                    });
+                    if !dev.groups.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tr("Groupe :", "Group:"));
+                            for g in &dev.groups {
+                                if ui.gel_small(g.name.clone()).clicked() {
+                                    let rows: Vec<usize> = dev.table.iter().enumerate().filter(|(_, c)| c.group == g.name).map(|(i, _)| i).collect();
+                                    self.sel.set(rows);
+                                }
+                            }
+                        });
+                    }
+                    ui.separator();
+                    let c = &mut self.criteria;
+                    ui.horizontal(|ui| {
+                        ui.label("Zone");
+                        for (z, label) in [("", tr("Toutes", "All")), ("holding", "Holding"), ("input", "Input"), ("coil", "Coil"), ("discrete", "Discrete")] {
+                            ui.choice_value(&mut c.zone, z.to_string(), label);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Adresse de", "Address from"));
+                        ui.add(egui::TextEdit::singleline(&mut c.from).align(egui::Align2::LEFT_CENTER).desired_width(70.0));
+                        ui.label(tr("à", "to"));
+                        ui.add(egui::TextEdit::singleline(&mut c.to).align(egui::Align2::LEFT_CENTER).desired_width(70.0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(tr("Nom contient", "Name contains"));
+                        ui.add(egui::TextEdit::singleline(&mut c.name).align(egui::Align2::LEFT_CENTER).desired_width(160.0));
+                    });
+                    if ui.add_enabled(!c.is_empty(), Gel::new(tr("Sélectionner ces lignes", "Select these rows"))).clicked() {
+                        self.sel.set(c.rows(&dev));
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Adresse de", "Address from"));
-                    ui.add(egui::TextEdit::singleline(&mut c.from).desired_width(70.0));
-                    ui.label(tr("à", "to"));
-                    ui.add(egui::TextEdit::singleline(&mut c.to).desired_width(70.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Nom contient", "Name contains"));
-                    ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(160.0));
-                });
-                if ui.add_enabled(!c.is_empty(), Gel::new(tr("Sélectionner ces lignes", "Select these rows"))).clicked() {
-                    self.sel.set(c.rows(&dev));
-                }
-            });
-            if !dev.groups.is_empty() {
-                ui.gel_check(&mut self.grouped, tr("Grouper", "Group"));
-                if self.grouped {
-                    if ui.gel_small(tr("Tout plier", "Fold all")).clicked() {
-                        self.folded.extend(dev.groups.iter().map(|g| (id, g.name.clone())).chain([(id, String::new())]));
-                    }
-                    if ui.gel_small(tr("Tout déplier", "Unfold all")).clicked() {
-                        self.folded.retain(|(d, _)| *d != id);
-                    }
-                }
             }
             if let Some((by, _)) = self.sort {
                 let name = match by {
@@ -2421,8 +2606,7 @@ impl App {
                     self.sort = None;
                 }
             }
-            let picked = self.sel.rows.len();
-            if picked > 0 {
+            if picked > 1 {
                 ui.label(RichText::new(format!("{picked} {}", tr("sélectionnée(s)", "selected"))).strong());
                 // rows of a folded group are selected too: say so before anything is deleted
                 let shown = view::visible(&self.lines.1);
@@ -2453,40 +2637,30 @@ impl App {
                     undo = true;
                 }
             }
+            // how the last reading went
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let ko = res.iter().filter(|r| !r.ok).count();
+                if let Some(t) = self.rt.get(&id).and_then(|r| r.last).filter(|_| !live_here && !res.is_empty()) {
+                    ui.add(egui::Label::new(RichText::new(format!("{} {}", tr("lue", "read"), ago(t.elapsed().as_secs()))).color(grey())).truncate());
+                }
+                if ko > 0 {
+                    ui.label(RichText::new(format!("{ko} {}", tr("en erreur", "in error"))).color(red()));
+                    style::status_icon(ui, "✘", red());
+                }
+                if ui.available_width() > 76.0 {
+                    ui.add(egui::Label::new(RichText::new(format!("{} {}", dev.table.len(), tr("ligne(s)", "row(s)"))).color(grey())).truncate());
+                }
+            });
         });
 
         // Table
-        let before = dev.table.clone();
+        let before = orig.table.clone();
         let lang = self.prefs.lang;
-        let (cols, hidden) = table::resolve_cols(self.prefs.ui_mode, &self.prefs.custom_cols, self.prefs.hide_empty, &dev, res);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(lang.pick("Mode :", "Mode:")).color(grey()));
-            let mut mode = self.prefs.ui_mode;
-            for (m, fr, en) in [(UiMode::Simple, "Simplifié", "Simple"), (UiMode::Expert, "Expert", "Expert"), (UiMode::Custom, "Personnalisé", "Custom")] {
-                ui.choice_value(&mut mode, m, lang.pick(fr, en));
-            }
-            let mut changed = mode != self.prefs.ui_mode;
-            self.prefs.ui_mode = mode;
-            if mode == UiMode::Custom {
-                ui.separator();
-                let cc = &mut self.prefs.custom_cols;
-                for (flag, fr, en) in [(&mut cc.zone, "Zone", "Zone"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef./décalage", "Scale/offset"), (&mut cc.unit, "Unité", "Unit"), (&mut cc.raw, "Brut", "Raw"), (&mut cc.trend, "Tendance", "Trend")] {
-                    changed |= ui.gel_check(flag, lang.pick(fr, en)).changed();
-                }
-            }
-            if changed {
-                self.prefs.save();
-            }
-            if !hidden.is_empty() {
-                ui.separator();
-                let names: Vec<&str> = hidden.iter().map(|k| table::col_name(k, lang)).collect();
-                ui.label(RichText::new(format!("{} {}", lang.pick("Colonnes vides masquées :", "Empty columns hidden:"), names.join(", "))).color(grey()).small());
-                if ui.gel_small(lang.pick("tout afficher", "show all")).clicked() {
-                    self.prefs.hide_empty = false;
-                    self.prefs.save();
-                }
-            }
-        });
+        let empty = dev.table.is_empty();
+        if empty {
+            self.empty_table_ui(ui, &mut dev, &mut adding);
+        }
         let mut changed: HashMap<usize, String> = HashMap::new();
         if let Some(snap) = &self.snap {
             for (i, c) in dev.table.iter().enumerate() {
@@ -2518,11 +2692,7 @@ impl App {
         }
         let lines = self.lines.1.clone();
         let opts = table::TableOpts { lines: &lines, sort: self.sort, lang, addr_mode: self.prefs.addr_mode, width_gen: self.width_gen, results: res, cols, mode: self.prefs.ui_mode, changed: &changed, write_on: self.write_on.contains(&id), history: self.rt.get(&id).map(|r| &r.history), selected: &self.sel.rows };
-        if dev.table.is_empty() {
-            ui.add_space(20.0);
-            ui.label(RichText::new(self.t("Table vide. Utilise « + Ajouter des lignes » : saisie manuelle, import CSV, lecture de l'appareil ou modèle.", "Empty table. Use “+ Add rows”: manual entry, CSV import, device read or template.")).color(grey()));
-        }
-        let tout = table::table_ui(ui, &mut dev, &opts);
+        let tout = if empty { Default::default() } else { table::table_ui(ui, &mut dev, &opts) };
         if let Some(all) = tout.check_all {
             self.sel.set(if all { 0..dev.table.len() } else { 0..0 });
         }
@@ -2532,6 +2702,13 @@ impl App {
         }
         if let Some((i, shift, cmd)) = tout.click {
             self.sel.click(i, shift, cmd, &order);
+            if !shift && !cmd && self.raw_dlg != Some((id, i)) {
+                self.raw_dlg = Some((id, i));
+                (self.peek, self.peek_ask) = (None, false);
+            }
+            if !shift && !cmd {
+                self.side = Some(Side::Row);
+            }
         }
         if let Some((rows, on)) = tout.check_group {
             for i in rows {
@@ -2563,16 +2740,15 @@ impl App {
             }
         }
         if let Some(i) = tout.open_raw {
+            self.sel.click(i, false, false, &order);
             self.raw_dlg = Some((id, i));
-            self.peek = None;
+            self.side = Some(Side::Row);
+            (self.peek, self.peek_ask) = (None, false);
         }
         if let Some(i) = tout.write_row {
             if let Some(c) = dev.table.get(i) {
                 self.write_dlg = Some(WriteDlg { dev: id, check: Some(c.clone()), text: String::new(), gate: String::new(), verify: true, reversible: false, steps: None, busy: false, quick: false });
             }
-        }
-        if let Some(c) = tout.open_trend.and_then(|i| dev.table.get(i)) {
-            self.trend_dlg = Some((id, history::Key::of(c)));
         }
         if let Some((from, to)) = tout.moved {
             // the dropped row takes the place and group of the target row; results move with it
@@ -2586,6 +2762,7 @@ impl App {
                     }
                 }
                 self.sel.clear();
+                self.raw_dlg = None;
                 self.lines.0 = 0;
             }
         }
@@ -2608,19 +2785,6 @@ impl App {
             }
         }
 
-        if reset_diag {
-            if let Some(rt) = self.rt.get_mut(&id) {
-                rt.diag = Diag::default();
-            }
-        }
-
-        // other connection settings may reach another device: its curves start again
-        if dev.conn != orig.conn {
-            if let Some(rt) = self.rt.get_mut(&id) {
-                rt.history.clear();
-            }
-        }
-
         // Save the changes
         let table_changed = dev.table != before;
         if dev != orig {
@@ -2637,9 +2801,90 @@ impl App {
             }
             self.mark_dirty();
         }
+        if adding {
+            self.import_csv_for(id);
+        }
     }
 
-    /// Connection summary of the selected device, for the status bar.
+    /// The ways to fill the table. `import`: set when a CSV file must be asked for (once the edits
+    /// of this frame are saved).
+    fn add_menu(&mut self, ui: &mut egui::Ui, dev: &mut Device, import: &mut bool) {
+        ui.gel_menu(tr("+ Ajouter des lignes", "+ Add rows"), |ui| {
+            if ui.gel(tr("Une ligne à la main", "One row by hand")).clicked() {
+                dev.table.push(new_check(dev.table.len() + 1));
+                ui.close();
+            }
+            if ui.gel(tr("Scanner la table de l'appareil…", "Scan the device table…")).clicked() {
+                self.explore = Some(dev.id);
+                ui.close();
+            }
+            if ui.gel(tr("Appliquer un profil…", "Apply a profile…")).clicked() {
+                self.profiles.open();
+                ui.close();
+            }
+            if ui.gel(tr("Importer un fichier CSV…", "Import a CSV file…")).clicked() {
+                ui.close();
+                *import = true;
+            }
+            ui.separator();
+            if ui.add_enabled(!dev.table.is_empty(), Gel::new(tr("Enregistrer cette table comme profil…", "Save this table as a profile…"))).clicked() {
+                self.profiles.save_table(Profile::from_device(&dev.name, dev));
+                ui.close();
+            }
+        });
+    }
+
+    /// What the table shows: mode, columns, notation of the addresses.
+    fn columns_menu(&mut self, ui: &mut egui::Ui, hidden: &[&'static str]) {
+        let lang = self.prefs.lang;
+        ui.gel_popover(lang.pick("Colonnes", "Columns"), |ui| {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                for (m, fr, en) in [(UiMode::Simple, "Simplifié", "Simple"), (UiMode::Expert, "Expert", "Expert"), (UiMode::Custom, "Personnalisé", "Custom")] {
+                    changed |= ui.choice_value(&mut self.prefs.ui_mode, m, lang.pick(fr, en)).changed();
+                }
+            });
+            if self.prefs.ui_mode == UiMode::Custom {
+                let cc = &mut self.prefs.custom_cols;
+                for (flag, fr, en) in [(&mut cc.unit, "Unité à part", "Unit on its own"), (&mut cc.trend, "Tendance", "Trend"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.zone, "Zone", "Zone"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef. et décalage", "Scale and offset"), (&mut cc.group, "Groupe", "Group"), (&mut cc.raw, "Brut", "Raw")] {
+                    changed |= ui.gel_check(flag, lang.pick(fr, en)).changed();
+                }
+            }
+            ui.separator();
+            changed |= ui.gel_check(&mut self.prefs.hide_empty, lang.pick("Masquer les colonnes vides", "Hide empty columns")).changed();
+            if !hidden.is_empty() {
+                let names: Vec<&str> = hidden.iter().map(|k| table::col_name(k, lang)).collect();
+                ui.label(RichText::new(format!("{} {}", lang.pick("Masquées :", "Hidden:"), names.join(", "))).color(grey()).small());
+            }
+            if changed {
+                self.prefs.save();
+            }
+        });
+    }
+
+    /// Table without rows: the ways to fill it, the most useful in front of an unknown device first.
+    fn empty_table_ui(&mut self, ui: &mut egui::Ui, dev: &mut Device, import: &mut bool) {
+        ui.add_space((ui.available_height() * 0.16).max(12.0));
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(tr("Que lire sur cet appareil ?", "What should be read on this device?")).family(style::semibold()).size(18.0));
+            ui.add_space(6.0);
+            let size = egui::vec2(360.0, 34.0);
+            if ui.add(Gel::new(tr("Scanner sa table (lecture seule)", "Scan its table (read-only)")).primary().min_size(size)).clicked() {
+                self.explore = Some(dev.id);
+            }
+            if ui.add(Gel::new(tr("Appliquer un profil…", "Apply a profile…")).min_size(size)).clicked() {
+                self.profiles.open();
+            }
+            if ui.add(Gel::new(tr("Importer un fichier CSV…", "Import a CSV file…")).min_size(size)).clicked() {
+                *import = true;
+            }
+            if ui.add(Gel::new(tr("Ajouter une ligne à la main", "Add a row by hand")).min_size(size)).clicked() {
+                dev.table.push(new_check(1));
+            }
+        });
+    }
+
+    /// Connection summary of the selected device, for its title and the link panel.
     fn link_summary(&self) -> (String, Color32) {
         let Some(id) = self.selected else { return (tr("Aucun appareil sélectionné", "No device selected").to_string(), grey()) };
         let Some(d) = self.project.device(id) else { return (tr("Aucun appareil sélectionné", "No device selected").to_string(), grey()) };
@@ -2675,15 +2920,10 @@ impl App {
         let (bad, warn) = (checks.iter().filter(|c| c.level == Level::Bad).count(), checks.iter().filter(|c| c.level == Level::Warn).count());
         let rt = self.rt.get(&id);
         let st = self.status_of(id);
-        let gap = ui.spacing().item_spacing.x;
-        ui.spacing_mut().item_spacing.x = 28.0;
-        ui.columns(2, |cols| {
-            cols[0].spacing_mut().item_spacing.x = gap;
-            cols[1].spacing_mut().item_spacing.x = gap;
+        {
             // ---- Settings in use
-            let ui = &mut cols[0];
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Réglages de communication utilisés", "Communication settings in use")).family(style::semibold()));
+                ui.label(RichText::new(tr("Réglages", "Settings")).family(style::semibold()));
                 if bad > 0 {
                     style::status_text(ui, "✘", red(), format!("{bad} {}", tr("à corriger", "to fix")), true);
                 } else if warn > 0 {
@@ -2735,7 +2975,7 @@ impl App {
             }
 
             // ---- Link diagnostics
-            let ui = &mut cols[1];
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("État de la liaison", "Link status")).family(style::semibold()));
                 if ui.gel_small(tr("Remettre à zéro", "Reset")).on_hover_text(tr("Remet les compteurs à zéro", "Resets the counters")).clicked() {
@@ -2769,7 +3009,7 @@ impl App {
                 }
                 if d.n_avg > 0 {
                     let avg = d.sum_avg_ms / d.n_avg as f64;
-                    row(ui, tr("Temps de réponse", "Response time"), RichText::new(format!("{}/{} ({} {}, max {})", fmt_ms(d.last_avg_ms), tr("requête", "request"), tr("moy.", "avg"), fmt_ms(avg), fmt_ms(d.max_avg_ms))).strong());
+                    row(ui, tr("Temps de réponse", "Response time"), RichText::new(format!("{} ({} {}, max {})", fmt_ms(d.last_avg_ms), tr("moy.", "avg"), fmt_ms(avg), fmt_ms(d.max_avg_ms))).strong());
                     row(ui, tr("Dernier tour", "Last cycle"), RichText::new(format!("{} {} {}", d.last_rows, tr("ligne(s) en", "row(s) in"), fmt_ms(d.last_cycle_ms))));
                 }
                 if !d.win.is_empty() {
@@ -2783,15 +3023,7 @@ impl App {
                             let tail = if !d.unstable() && fails > 0 { format!(" · {}", tr("rétabli", "restored")) } else { String::new() };
                             ui.label(RichText::new(format!("{} {} {n} ({pct:.0}{}){tail}", n - fails, tr("sur", "out of"), tr(" %", "%"))).family(style::semibold()).color(col));
                         });
-                        // 20 boxes: the most recent on the right.
-                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(Diag::WIN as f32 * 9.0, 12.0), egui::Sense::hover());
-                        let pad = Diag::WIN - n;
-                        for i in 0..Diag::WIN {
-                            let r = egui::Rect::from_min_size(rect.min + egui::vec2(i as f32 * 9.0, 0.0), egui::vec2(7.0, 12.0));
-                            let c = if i < pad { style::pal().line } else if d.win[i - pad] { style::ok() } else { style::bad() };
-                            ui.painter().rect_filled(r, 2.0, c);
-                        }
-                        resp.on_hover_text(tr("20 dernières requêtes (la plus récente à droite). Alerte si plus de 2 échecs ; elle se lève toute seule quand la fenêtre redevient propre.", "Last 20 requests (most recent on the right). Alert if more than 2 failures; it clears by itself when the window is clean again."));
+                        quality_cells(ui, d, 9.0);
                     });
                     ui.end_row();
                 }
@@ -2826,13 +3058,7 @@ impl App {
                     row(ui, tr("Dernière lecture", "Last read"), RichText::new(ago(t.elapsed().as_secs())).color(grey()));
                 }
             });
-            // Vertical bar between the two columns.
-            let x = cols[1].max_rect().min.x - 14.0;
-            let top = cols[0].max_rect().min.y;
-            let bottom = cols[0].min_rect().max.y.max(cols[1].min_rect().max.y);
-            cols[0].painter().vline(x, top..=bottom, egui::Stroke::new(1.0, style::pal().line));
-        });
-        ui.spacing_mut().item_spacing.x = gap;
+        }
         ui.add_space(2.0);
         reset
     }
@@ -2921,7 +3147,7 @@ impl App {
                     ui.add_space(6.0);
                     egui::Frame::new().fill(pal.sel).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(tr("Si les valeurs lues sont décalées d'un cran, change « Adresses » plus tard dans « Réglages et état de la liaison ».", "If the values read are off by one, change “Addresses” later in “Link settings and status”.")).small());
+                        ui.label(RichText::new(tr("Si les valeurs lues sont décalées d'un cran, change « Adresses » plus tard dans le volet « Liaison » de l'appareil.", "If the values read are off by one, change “Addresses” later in the “Link” panel of the device.")).small());
                     });
                 }
                 _ => {
@@ -2962,7 +3188,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr("Nom dans la liste :", "Name in the list:")).color(pal.mute));
-                        ui.add(egui::TextEdit::singleline(&mut name).hint_text(tr("ex : Compteur atelier", "e.g. Workshop meter")).desired_width(280.0));
+                        ui.add(egui::TextEdit::singleline(&mut name).align(egui::Align2::LEFT_CENTER).hint_text(tr("ex : Compteur atelier", "e.g. Workshop meter")).desired_width(280.0));
                     });
                     ui.add_space(6.0);
                     egui::Frame::new().fill(pal.sel).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -3245,7 +3471,7 @@ impl App {
         ui.add_space(6.0);
         if st.dec2hex {
             ui.label(tr("Valeur décimale attendue (valeur affichée, après coefficient et décalage) :", "Expected decimal value (displayed value, after coefficient and offset):"));
-            ui.add(egui::TextEdit::singleline(&mut st.dec_text).desired_width(f32::INFINITY).font(egui::FontId::monospace(16.0)).hint_text("123.456"));
+            ui.add(egui::TextEdit::singleline(&mut st.dec_text).align(egui::Align2::LEFT_CENTER).desired_width(f32::INFINITY).font(egui::FontId::monospace(16.0)).hint_text("123.456"));
             dec2hex_view(ui, st);
             return;
         }
@@ -3422,7 +3648,7 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
                     }
                 });
                 if !detected {
-                    ui.add(egui::TextEdit::singleline(&mut conn.serial).desired_width(270.0).hint_text("COM3, /dev/ttyUSB0…"));
+                    ui.add(egui::TextEdit::singleline(&mut conn.serial).align(egui::Align2::LEFT_CENTER).desired_width(270.0).hint_text("COM3, /dev/ttyUSB0…"));
                 }
             }, port_note);
             row(ui, i_b, tr("Vitesse", "Speed"), &mut |ui| {
@@ -3441,7 +3667,7 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
             }, None);
         } else {
             row(ui, i_a, tr("Adresse IP ou nom", "IP address or name"), &mut |ui| {
-                ui.add(egui::TextEdit::singleline(&mut conn.host).desired_width(270.0));
+                ui.add(egui::TextEdit::singleline(&mut conn.host).align(egui::Align2::LEFT_CENTER).desired_width(270.0));
             }, None);
             row(ui, i_b, "Port", &mut |ui| {
                 ui.add(egui::DragValue::new(&mut conn.port).range(1..=65535));
@@ -3544,7 +3770,7 @@ fn hex2dec_view(ui: &mut egui::Ui, st: &mut DecodeSettings, pattern: u64, editab
     });
     ui.horizontal(|ui| {
         ui.label(tr("Valeur attendue :", "Expected value:"));
-        ui.add(egui::TextEdit::singleline(&mut st.expected).desired_width(130.0));
+        ui.add(egui::TextEdit::singleline(&mut st.expected).align(egui::Align2::LEFT_CENTER).desired_width(130.0));
         ui.label(tr("± tolérance", "± tolerance"));
         ui.add(egui::DragValue::new(&mut st.tolerance).speed(0.001).min_decimals(0));
         if !st.expected.trim().is_empty() {
@@ -3675,42 +3901,57 @@ impl eframe::App for App {
             }
         }
         self.handle_shortcuts(&ctx);
+        self.apply_theme(&ctx);
         egui::Panel::top("menu").show(ui, |ui| {
             aqua::toolbar_bg(ui, true);
             self.menu_ui(ui)
         });
-        if self.journal_open {
-            egui::Panel::bottom("journal").resizable(true).default_size(190.0).show(ui, |ui| self.journal_ui(ui));
-        }
         let pal = style::pal();
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin::symmetric(14, 6)))
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 4)))
             .show(ui, |ui| {
                 aqua::toolbar_bg(ui, false);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 18.0;
                     if self.finder.running() || self.ex.running {
                         ui.spinner();
                     }
-                    let (txt, col) = self.link_summary();
-                    aqua::dot(ui, col, 9.0);
-                    ui.label(RichText::new(txt).small().family(style::semibold()).color(col));
-                    if let Some(d) = self.selected.and_then(|id| self.rt.get(&id)).map(|r| &r.diag).filter(|d| d.unstable()) {
-                        ui.label(RichText::new(format!("! {} {} {} {}", tr("liaison instable :", "unstable link:"), d.fails(), tr("échecs sur", "failures out of"), d.win.len())).small().family(style::semibold()).color(red()));
-                    }
-                    let live_on = self.live.as_ref().is_some_and(|l| !l.once);
-                    let (lt, lc) = if live_on { (format!("{} ({} s)", tr("vue en direct active", "live view on"), self.interval_s), green()) } else { (tr("vue en direct arrêtée", "live view stopped").to_string(), grey()) };
-                    ui.label(RichText::new(lt).small().color(lc));
-                    ui.label(RichText::new("|").small().color(grey()));
-                    ui.label(RichText::new(&self.status).small().color(grey()));
+                    ui.add(egui::Label::new(RichText::new(&self.status).small().color(grey())).truncate());
                 });
             });
-        if self.side_open {
+        // the row panel belongs to the device on screen
+        if self.raw_dlg.is_some_and(|(id, _)| Some(id) != self.selected) {
+            self.raw_dlg = None;
+        }
+        let shown = self.page == preview::Page::Device && self.selected.is_some() && (self.side == Some(Side::Link) || (self.side == Some(Side::Row) && self.raw_dlg.is_some()));
+        // on a small screen the side panel takes the place of the device list, not of the table
+        let width = ui.available_width();
+        let room = width >= 1160.0 || !shown;
+        if self.side_open && room {
             egui::Panel::left("devices")
-                .default_size(290.0)
-                .frame(egui::Frame::new().fill(style::pal().head).inner_margin(egui::Margin::same(12)).stroke(egui::Stroke::new(1.0, rgb_line())))
+                .default_size(222.0)
+                .size_range(190.0..=380.0)
+                .frame(egui::Frame::new().fill(pal.head).inner_margin(egui::Margin::symmetric(10, 10)))
                 .show(ui, |ui| self.list_ui(ui, &ctx));
         }
-        egui::CentralPanel::default_margins().show(ui, |ui| self.device_ui(ui, &ctx));
+        if self.journal_open {
+            egui::Panel::bottom("journal").resizable(true).default_size(190.0).show(ui, |ui| self.journal_ui(ui));
+        }
+        if shown {
+            egui::Panel::right("side")
+                .default_size(380.0)
+                .size_range(330.0..=(width - if self.side_open && room { 780.0 } else { 580.0 }).clamp(330.0, 620.0))
+                .frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin { left: 14, right: 6, top: 10, bottom: 6 }))
+                .show(ui, |ui| self.side_ui(ui));
+        }
+        if !shown || self.side != Some(Side::Row) {
+            // nothing shows the extra registers any more: stop reading them
+            self.sync_peek(&ctx, None);
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin::symmetric(12, 10))).show(ui, |ui| match self.page {
+            preview::Page::Device => self.device_ui(ui, &ctx),
+            page => preview::show(ui, page, &mut self.preview, self.prefs.lang),
+        });
         self.dialogs(&ctx);
         self.help_windows(&ctx);
         self.maybe_save(&ctx);
@@ -3735,7 +3976,7 @@ fn main() -> eframe::Result<()> {
     let start_host = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
     let prefs = Prefs::load();
     // app_id: Linux desktops match the window with regbee.desktop (name and icon in the dock)
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_title("Regbee").with_app_id("regbee");
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_min_inner_size([960.0, 560.0]).with_title("Regbee").with_app_id("regbee");
     // The icon is also set in the Dock at run time on macOS: same rounded square as the app bundle.
     #[cfg(target_os = "macos")]
     let png = include_bytes!("../../assets/icon/regbee-macos-512.png");
@@ -3750,7 +3991,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             style::install(&cc.egui_ctx);
-            let app = App::new(start_host, prefs);
+            let mut app = App::new(start_host, prefs);
             app.apply_theme(&cc.egui_ctx);
             Ok(Box::new(app))
         }),

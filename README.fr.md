@@ -94,19 +94,20 @@ Puis, dans la fenêtre de Regbee : **+ Ajouter**, Modbus TCP, `127.0.0.1`, port 
 | Cartes d'appareils avec voyants (en ligne / hors ligne / trouvé) | à gauche ; **+ Ajouter** (assistant en 3 étapes), **Scanner** (réseau ou série) |
 | Table d'échange : lignes à la main, import CSV, lecture de l'appareil, profils | **+ Ajouter des lignes** |
 | Lecture unique ou vue en direct | **Lire une fois** (`⌘R`) · **Vue en direct** (`⌘L`) |
-| Courbes : une par ligne, vue agrandie et export CSV (300 derniers points) | colonne **Tendance** (Expert / Personnalisé), clic pour agrandir |
+| Courbes : une par ligne, vue agrandie et export CSV (300 derniers points) | colonne **Tendance**, clic pour agrandir |
 | Profils d'équipements : bibliothèque commune à tous les projets, import / export | **Outils** › Profils d'équipements |
-| Réglages validés + état de la liaison (qualité sur les 20 dernières requêtes) | carte « Réglages et état de la liaison », bouton **Modifier** |
-| Toutes les lectures des registres bruts (16/32/64 bits, tous les ordres, ASCII), en lisant jusqu'à 4 registres à partir de la ligne | clic sur la valeur **Brut** d'une ligne |
+| Réglages validés + état de la liaison (qualité sur les 20 dernières requêtes) | ligne sous le nom de l'appareil, qui ouvre le volet **Liaison** |
+| Toutes les lectures des registres bruts (16/32/64 bits, tous les ordres, ASCII), en lisant jusqu'à 4 registres à partir de la ligne | clic sur une ligne : volet de droite |
 | Des bits au lieu d'un nombre : tous, ou un seul bit par ligne | colonne **Bit** |
 | Scan de la table d'un appareil, avec suggestion de flottants | **+ Ajouter des lignes** › Scanner la table de l'appareil |
 | Formats : entiers 8–64 bits, float32/64, ASCII, hex ; 4 ordres d'octets (`ABCD` `CDAB` `BADC` `DCBA`) ; coefficient / décalage | colonnes Type, Taille, Ordre, Coef. |
-| Groupes colorés, lignes déplaçables, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, barre de mode |
+| Groupes colorés, lignes déplaçables, modes Simplifié / Expert / Personnalisé | menu **Groupes**, poignée ⠿, menu **Colonnes** |
 | Comparaison avant / après | sélectionne des lignes, puis **Comparer avant / après** |
-| Écriture protégée (mot de déverrouillage « Regbee ») | **Écriture** |
+| Écriture protégée (mot de déverrouillage « Regbee ») | **Lecture seule**, en haut de l'appareil |
 | Journal des trames | `⌘J` |
 | Rapport CSV / JSON / texte, horodaté (UTC) | `⌘E` |
 | Décodeur de trame hexa | menu **Outils** |
+| Apparence du système (couleur d'accent, clair / sombre), ou claire / sombre fixe | menu **Affichage** |
 | Aide complète avec recherche | `F1` |
 
 Les projets (appareils + tables) sont enregistrés automatiquement et exportables en JSON (Fichier › Enregistrer le projet sous…).

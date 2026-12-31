@@ -14,8 +14,8 @@ fn range(q: &VecDeque<Point>) -> Option<(f64, f64)> {
 }
 
 /// Curve filling the cell width, scaled between its own minimum and maximum. Click to enlarge.
-pub fn sparkline(ui: &mut egui::Ui, q: &VecDeque<Point>, lang: Lang) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 6.0).max(20.0), 20.0), egui::Sense::click());
+pub fn sparkline(ui: &mut egui::Ui, q: &VecDeque<Point>, lang: Lang, height: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 6.0).max(20.0), height), egui::Sense::click());
     let Some((lo, hi)) = range(q) else { return resp };
     if ui.is_rect_visible(rect) {
         let inner = rect.shrink(2.0);
