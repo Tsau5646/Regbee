@@ -201,7 +201,7 @@ const SECTIONS: &[Sec] = &[
             ),
             B::H("Colonnes", "Columns"),
             B::Li("Tire sur la barre à droite d'un titre de colonne pour l'élargir ou la rétrécir. Affichage › Réinitialiser la largeur des colonnes remet tout à zéro.", "Drag the bar on the right of a column title to widen or narrow it. View › Reset column widths puts everything back."),
-            B::Li("Une colonne sans aucune information (par exemple Unité) est masquée automatiquement ; le menu « Colonnes » la rétablit.", "A column with no information at all (for example Unit) is hidden automatically; the “Columns” menu brings it back."),
+            B::Li("Une colonne sans aucune information (par exemple Unité) est masquée automatiquement ; Affichage › Masquer les colonnes vides la rétablit.", "A column with no information at all (for example Unit) is hidden automatically; View › Hide empty columns brings it back."),
             B::Li(
                 "Sélectionner des lignes : coche leur case (Maj pour une plage), ou clique sur la ligne hors des champs (Maj : plage, Cmd / Ctrl : ajouter). Le bouton « Sélectionner » trie par zone, adresses, nom, groupe, valeur à 0 ou erreur.",
                 "Selecting rows: tick their box (Shift for a range), or click the row outside its fields (Shift: range, Cmd / Ctrl: add). The “Select” button picks by zone, addresses, name, group, value 0 or error.",
@@ -222,7 +222,7 @@ const SECTIONS: &[Sec] = &[
             B::H("Trois modes d'affichage", "Three display modes"),
             B::Li("Simple (par défaut) : nom, valeur, tendance, adresse et format résumé. Les autres réglages d'une ligne sont dans son volet.", "Simple (default): name, value, trend, address and a short format. The other settings of a row are in its panel."),
             B::Li("Expert : toutes les colonnes (zone, coefficient, brut…).", "Expert: every column (zone, scale, raw…)."),
-            B::Li("Perso : tu coches les colonnes que tu veux, dans « Colonnes ».", "Custom: you tick the columns you want, in “Columns”."),
+            B::Li("Perso : tu coches les colonnes que tu veux, dans Affichage › Colonnes du mode Perso.", "Custom: you tick the columns you want, in View › Columns of the Custom mode."),
             B::Li("Les trois boutons sont au-dessus de la table, à droite. Regbee garde ton dernier choix au démarrage suivant. Pour les masquer : Affichage › Boutons de mode au-dessus de la table.", "The three buttons are above the table, on the right. Regbee keeps your last choice for the next start. To hide them: View › Mode buttons above the table."),
             B::H("Projets", "Projects"),
             B::P(

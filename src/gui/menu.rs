@@ -1,9 +1,38 @@
 //! Menus of the app, described once: drawn in the window on Windows and Linux, handed to the
 //! system menu bar (top of the screen) on macOS.
 use crate::aqua::Gel;
+use eframe::egui::containers::menu::{MenuConfig, SubMenuButton};
 use eframe::egui::{self, KeyboardShortcut};
 use regbee::address::AddrMode;
-use regbee::prefs::{Lang, Prefs, Theme, UiMode};
+use regbee::prefs::{Cols, Lang, Prefs, Theme, UiMode};
+
+/// Columns that can be picked for the Custom mode.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Column {
+    Unit,
+    Trend,
+    Address,
+    Zone,
+    Format,
+    Scale,
+    Group,
+    Raw,
+}
+
+impl Column {
+    pub fn flag(self, c: &mut Cols) -> &mut bool {
+        match self {
+            Column::Unit => &mut c.unit,
+            Column::Trend => &mut c.trend,
+            Column::Address => &mut c.addr,
+            Column::Zone => &mut c.zone,
+            Column::Format => &mut c.fmt,
+            Column::Scale => &mut c.scale,
+            Column::Group => &mut c.group,
+            Column::Raw => &mut c.raw,
+        }
+    }
+}
 
 /// What a menu item does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -21,6 +50,7 @@ pub enum Cmd {
     DeviceList,
     Addresses(AddrMode),
     Mode(UiMode),
+    Column(Column),
     ModeButtons,
     HideEmpty,
     ResetWidths,
@@ -115,9 +145,22 @@ pub fn menus(p: &Prefs, s: &State, system: bool) -> Vec<Menu> {
         (AddrMode::Modicon, "Modicon (40001…)", "Modicon (40001…)"),
         (AddrMode::Modicon6, "Modicon 6 chiffres (400001…)", "Modicon 6 digits (400001…)"),
     ];
+    let columns = [
+        (Column::Unit, "Unité à part", "Unit on its own"),
+        (Column::Trend, "Tendance", "Trend"),
+        (Column::Address, "Adresse", "Address"),
+        (Column::Zone, "Zone", "Zone"),
+        (Column::Format, "Format", "Format"),
+        (Column::Scale, "Coef. et décalage", "Scale and offset"),
+        (Column::Group, "Groupe", "Group"),
+        (Column::Raw, "Brut", "Raw"),
+    ];
+    let mut picked = p.custom_cols;
+    let columns = columns.map(|(c, fr, en)| tick(*c.flag(&mut picked), go(Cmd::Column(c), t(fr, en)))).to_vec();
     let mut view = vec![tick(s.side_open, key(Cmd::DeviceList, t("Liste des appareils", "Device list"), crate::SC_SIDE)), Entry::Line];
     view.extend(MODES.map(|(m, fr, en, ..)| tick(p.ui_mode == m, go(Cmd::Mode(m), t(fr, en)))));
     view.extend([
+        Entry::Sub(t("Colonnes du mode Perso", "Columns of the Custom mode"), columns),
         tick(p.mode_buttons, go(Cmd::ModeButtons, t("Boutons de mode au-dessus de la table", "Mode buttons above the table"))),
         Entry::Line,
         Entry::Sub(t("Adresses", "Addresses"), addresses.map(|(m, fr, en)| tick(p.addr_mode == m, go(Cmd::Addresses(m), t(fr, en)))).to_vec()),
@@ -154,7 +197,7 @@ pub fn menus(p: &Prefs, s: &State, system: bool) -> Vec<Menu> {
 pub const MODES: [(UiMode, &str, &str, &str, &str); 3] = [
     (UiMode::Simple, "Simple", "Simple", "L'essentiel : nom, valeur, tendance, adresse et format", "The essentials: name, value, trend, address and format"),
     (UiMode::Expert, "Expert", "Expert", "Toutes les colonnes, modifiables dans la table : zone, type, taille, ordre des octets, coefficient, brut…", "Every column, edited in the table: zone, type, size, byte order, scale, raw…"),
-    (UiMode::Custom, "Perso", "Custom", "Tes colonnes : choisis-les dans « Colonnes »", "Your columns: pick them in “Columns”"),
+    (UiMode::Custom, "Perso", "Custom", "Tes colonnes : choisis-les dans Affichage › Colonnes du mode Perso", "Your columns: pick them in View › Columns of the Custom mode"),
 ];
 
 /// The menus in the window; returns the item clicked.
@@ -166,7 +209,10 @@ pub fn bar(ui: &mut egui::Ui, menus: &[Menu]) -> Option<Cmd> {
                     ui.separator();
                 }
                 Entry::Sub(title, entries) => {
-                    ui.menu_button(*title, |ui| show(ui, entries, out));
+                    // several columns can be ticked in a row: that list stays open
+                    let stay = matches!(entries.first(), Some(Entry::Item(Item { cmd: Cmd::Column(_), .. })));
+                    let close = if stay { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
+                    SubMenuButton::new(*title).config(MenuConfig::new().close_behavior(close)).ui(ui, |ui| show(ui, entries, out));
                 }
                 Entry::Item(i) => {
                     let mark = i.check.map_or("", |on| if on { "✓ " } else { "   " });
@@ -177,7 +223,9 @@ pub fn bar(ui: &mut egui::Ui, menus: &[Menu]) -> Option<Cmd> {
                     }
                     if ui.add_enabled(i.enabled, b).clicked() {
                         *out = Some(i.cmd);
-                        ui.close();
+                        if !matches!(i.cmd, Cmd::Column(_)) {
+                            ui.close();
+                        }
                     }
                 }
             }

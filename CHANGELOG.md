@@ -15,9 +15,9 @@ Version numbers follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PA
 - The link card becomes one line of small cells, one per recent exchange; a click opens the "Link" panel.
 - One toolbar per device, which shows the selection tools when two or more rows are selected.
 - "Write" becomes "Read-only" / "Writing on", so the button always states the current mode.
-- Simple / Expert / Custom buttons stay visible above the table; the last choice is kept for the next start. They can be hidden (View menu or "Columns"). Simple is the default for new installations.
+- Simple / Expert / Custom buttons stay visible above the table; the last choice is kept for the next start. They can be hidden from the View menu, where the columns of the Custom mode are picked too. Simple is the default for new installations.
 - macOS: the menus are in the menu bar at the top of the screen, with the usual Regbee and Window menus.
-- Buttons and fields in the small panels ("Select", "Groups", "Columns") look like buttons and fields, and an arrow marks the buttons that open a panel.
+- Buttons and fields in the small panels ("Select", "Groups") look like buttons and fields, and an arrow marks the buttons that open a panel.
 - An empty table and an empty project suggest the first steps.
 
 ### Roadmap preview

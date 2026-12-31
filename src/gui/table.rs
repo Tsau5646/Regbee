@@ -206,40 +206,26 @@ impl Col {
     }
 }
 
-/// Name of an optional column (for the "empty columns hidden" note).
-pub fn col_name(key: &str, lang: Lang) -> &'static str {
-    match key {
-        "scale" => lang.pick("Coef./décalage", "Scale/offset"),
-        "unit" => lang.pick("Unité", "Unit"),
-        _ => lang.pick("Brut", "Raw"),
-    }
-}
-
-/// Columns to show for the mode, minus the empty ones if asked. Also returns the columns hidden
-/// because they are empty (`"scale"`, `"unit"`, `"raw"`).
-pub fn resolve_cols(mode: UiMode, custom: &Cols, hide_empty: bool, dev: &Device, results: &[CheckResult]) -> (Cols, Vec<&'static str>) {
+/// Columns to show for the mode, minus the empty ones if asked.
+pub fn resolve_cols(mode: UiMode, custom: &Cols, hide_empty: bool, dev: &Device, results: &[CheckResult]) -> Cols {
     let mut c = match mode {
         UiMode::Expert => Cols::ALL,
         UiMode::Simple => Cols { zone: false, addr: true, fmt: true, scale: false, unit: false, raw: false, trend: true, group: false },
         UiMode::Custom => *custom,
     };
-    let mut hidden = vec![];
     if hide_empty && !dev.table.is_empty() {
         if c.scale && dev.table.iter().all(|r| r.scale == 1.0 && r.offset == 0.0) {
             c.scale = false;
-            hidden.push("scale");
         }
         if c.unit && dev.table.iter().all(|r| r.unit.is_empty()) {
             c.unit = false;
-            hidden.push("unit");
         }
         // "raw" is only empty if the device was read and returned nothing
         if c.raw && !results.is_empty() && results.iter().all(|r| r.raw.is_empty()) {
             c.raw = false;
-            hidden.push("raw");
         }
     }
-    (c, hidden)
+    c
 }
 
 /// What is read comes first (name, value, curve), the settings of the row after it: the value stays

@@ -1982,6 +1982,12 @@ impl App {
             (Cmd::DeviceList, _) => self.side_open = !self.side_open,
             (Cmd::Addresses(m), _) => self.prefs.addr_mode = m,
             (Cmd::Mode(m), _) => self.prefs.ui_mode = m,
+            (Cmd::Column(c), _) => {
+                // the choice belongs to the Custom mode: show it
+                let on = c.flag(&mut self.prefs.custom_cols);
+                *on = !*on;
+                self.prefs.ui_mode = UiMode::Custom;
+            }
             (Cmd::ModeButtons, _) => self.prefs.mode_buttons = !self.prefs.mode_buttons,
             (Cmd::HideEmpty, _) => self.prefs.hide_empty = !self.prefs.hide_empty,
             (Cmd::ResetWidths, _) => self.width_gen += 1,
@@ -2015,7 +2021,7 @@ impl App {
             // these need a device
             (Cmd::Report | Cmd::ExportCsv | Cmd::ImportCsv | Cmd::DeleteDevice | Cmd::ReadOnce | Cmd::Live | Cmd::WriteOff, None) => {}
         }
-        if matches!(cmd, Cmd::Addresses(_) | Cmd::Mode(_) | Cmd::ModeButtons | Cmd::HideEmpty | Cmd::Preview) {
+        if matches!(cmd, Cmd::Addresses(_) | Cmd::Mode(_) | Cmd::Column(_) | Cmd::ModeButtons | Cmd::HideEmpty | Cmd::Preview) {
             self.prefs.save();
         }
     }
@@ -2417,13 +2423,12 @@ impl App {
         }
         let picked = self.sel.rows.len();
         let mut adding = false;
-        let (cols, hidden) = table::resolve_cols(self.prefs.ui_mode, &self.prefs.custom_cols, self.prefs.hide_empty, &dev, res);
+        let cols = table::resolve_cols(self.prefs.ui_mode, &self.prefs.custom_cols, self.prefs.hide_empty, &dev, res);
         let mut modes_below = false;
         // One bar: the tools of the table, or those of the selected rows
         ui.horizontal(|ui| {
             if picked < 2 {
                 self.add_menu(ui, &mut dev, &mut adding);
-                self.columns_menu(ui, &hidden);
                 ui.gel_popover(self.t("Groupes", "Groups"), |ui| {
                     if !dev.groups.is_empty() {
                         ui.gel_check(&mut self.grouped, tr("Ranger les lignes par groupe", "Arrange the rows by group"));
@@ -2742,31 +2747,6 @@ impl App {
         if r.inner {
             self.prefs.save();
         }
-    }
-
-    /// What the table shows: mode, columns, notation of the addresses.
-    fn columns_menu(&mut self, ui: &mut egui::Ui, hidden: &[&'static str]) {
-        let lang = self.prefs.lang;
-        ui.gel_popover(lang.pick("Colonnes", "Columns"), |ui| {
-            let mut changed = false;
-            changed |= mode_buttons(ui, &mut self.prefs.ui_mode, lang);
-            if self.prefs.ui_mode == UiMode::Custom {
-                let cc = &mut self.prefs.custom_cols;
-                for (flag, fr, en) in [(&mut cc.unit, "Unité à part", "Unit on its own"), (&mut cc.trend, "Tendance", "Trend"), (&mut cc.addr, "Adresse", "Address"), (&mut cc.zone, "Zone", "Zone"), (&mut cc.fmt, "Format", "Format"), (&mut cc.scale, "Coef. et décalage", "Scale and offset"), (&mut cc.group, "Groupe", "Group"), (&mut cc.raw, "Brut", "Raw")] {
-                    changed |= ui.gel_check(flag, lang.pick(fr, en)).changed();
-                }
-            }
-            ui.separator();
-            changed |= ui.gel_check(&mut self.prefs.hide_empty, lang.pick("Masquer les colonnes vides", "Hide empty columns")).changed();
-            changed |= ui.gel_check(&mut self.prefs.mode_buttons, lang.pick("Boutons de mode au-dessus de la table", "Mode buttons above the table")).changed();
-            if !hidden.is_empty() {
-                let names: Vec<&str> = hidden.iter().map(|k| table::col_name(k, lang)).collect();
-                ui.label(RichText::new(format!("{} {}", lang.pick("Masquées :", "Hidden:"), names.join(", "))).color(grey()).small());
-            }
-            if changed {
-                self.prefs.save();
-            }
-        });
     }
 
     /// Number of rows, errors and age of the last reading (right to left).
