@@ -115,7 +115,8 @@ impl Status {
 /// Serial character format: data bits, parity, stop bits,
 /// plus shortcuts to the common formats (8N1, 8E1, 8O1, 8N2).
 fn serial_format_ui(ui: &mut egui::Ui, conn: &mut Conn, salt: (&str, u64)) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         egui::ComboBox::from_id_salt(("sf_data", salt)).width(70.0).selected_text(format!("{} bits", conn.data_bits)).show_ui(ui, |ui| {
             ui.choice_value(&mut conn.data_bits, 8, tr("8 bits (Modbus RTU)", "8 bits (Modbus RTU)"));
             ui.choice_value(&mut conn.data_bits, 7, tr("7 bits (hors norme RTU)", "7 bits (not RTU standard)"));
@@ -135,7 +136,8 @@ fn serial_format_ui(ui: &mut egui::Ui, conn: &mut Conn, salt: (&str, u64)) {
             ui.choice_value(&mut conn.stop_bits, 2, tr("2 bits d'arrêt", "2 stop bits"));
         }).response.on_hover_text(tr("Bits d'arrêt", "Stop bits"));
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new(tr("Courants :", "Common:")).small().color(grey()));
         for (p, s, name) in [(ParityArg::None, 1u8, "8N1"), (ParityArg::Even, 1, "8E1"), (ParityArg::Odd, 1, "8O1"), (ParityArg::None, 2, "8N2")] {
             let on = conn.data_bits == 8 && conn.parity == p && conn.stop_bits == s;
@@ -2327,7 +2329,14 @@ impl App {
                         ui.spacing_mut().interact_size.y = 20.0;
                         ui.add_space(6.0);
                         let quiet = |ui: &mut egui::Ui, t: String, c: Color32| {
-                            ui.add(egui::Label::new(RichText::new(t).color(c)).selectable(false).truncate());
+                            // room kept for the arrow; too short to be read: left out
+                            let w = ui.available_width() - 22.0;
+                            if w > 36.0 {
+                                ui.scope(|ui| {
+                                    ui.set_max_width(w);
+                                    ui.add(egui::Label::new(RichText::new(t).color(c)).selectable(false).truncate());
+                                });
+                            }
                         };
                         if bad > 0 {
                             style::status_icon(ui, "✘", red());
@@ -2338,7 +2347,10 @@ impl App {
                         }
                         let rt = self.rt.get(&id);
                         if let Some(d) = rt.map(|r| &r.diag).filter(|d| !d.win.is_empty()) {
-                            quality_cells(ui, d, 8.0);
+                            // in a narrow window, what is wrong matters more than the cells (also in the panel)
+                            if ui.available_width() > 330.0 {
+                                quality_cells(ui, d, 8.0);
+                            }
                             if d.n_avg > 0 {
                                 quiet(ui, fmt_ms(d.last_avg_ms), grey());
                             }
@@ -2739,11 +2751,21 @@ impl App {
             ui.label(RichText::new(format!("{ko} {}", tr("en erreur", "in error"))).color(red()));
             style::status_icon(ui, "✘", red());
         }
-        let mut text = format!("{rows} {}", tr("ligne(s)", "row(s)"));
-        if let Some(t) = rt.and_then(|r| r.last).filter(|_| !live && !res.is_empty()) {
-            text = format!("{text}, {} {}", tr("lues", "read"), ago(t.elapsed().as_secs()));
+        let text = format!("{rows} {}", tr("ligne(s)", "row(s)"));
+        let label = |t: String| egui::Label::new(RichText::new(t).color(grey())).selectable(false);
+        match rt.and_then(|r| r.last).filter(|_| !live && !res.is_empty()) {
+            Some(t) => {
+                let age = format!("{} {}", tr("lues", "read"), ago(t.elapsed().as_secs()));
+                if ui.available_width() > 560.0 {
+                    ui.add(label(format!("{text}, {age}")));
+                } else {
+                    ui.add(label(text)).on_hover_text(age);
+                }
+            }
+            None => {
+                ui.add(label(text));
+            }
         }
-        ui.label(RichText::new(text).color(grey()));
     }
 
     /// Table without rows: the ways to fill it, the most useful in front of an unknown device first.
@@ -2827,7 +2849,8 @@ impl App {
             if *edit {
                 conn_form(ui, conn, &self.serial_ports, &self.port_labels, id);
             } else {
-                egui::Grid::new(("cfg", id)).num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
+                let w = (ui.available_width() - 150.0).max(120.0);
+                egui::Grid::new(("cfg", id)).num_columns(3).min_col_width(16.0).spacing([8.0, 3.0]).show(ui, |ui| {
                     for c in &checks {
                         let (icon, color) = match c.level {
                             Level::Ok => ("✔", green()),
@@ -2847,8 +2870,9 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(&c.label).color(grey())).wrap_mode(egui::TextWrapMode::Extend));
                         });
                         ui.vertical(|ui| {
+                            ui.set_max_width(w);
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new(value).family(style::semibold()));
+                            ui.add(egui::Label::new(RichText::new(value).family(style::semibold())).wrap());
                             if !note.is_empty() {
                                 ui.add(egui::Label::new(RichText::new(note).small().color(if matches!(c.level, Level::Ok | Level::Info) { grey() } else { color })).wrap());
                             }
@@ -2867,9 +2891,13 @@ impl App {
                 }
             });
             let d = rt.map(|r| &r.diag);
+            let w = (ui.available_width() - 132.0).max(120.0);
             let row = |ui: &mut egui::Ui, k: &str, v: RichText| {
-                ui.label(RichText::new(k).color(grey()));
-                ui.label(v.family(style::semibold()));
+                ui.vertical(|ui| ui.add(egui::Label::new(RichText::new(k).color(grey())).extend()));
+                ui.vertical(|ui| {
+                    ui.set_max_width(w);
+                    ui.add(egui::Label::new(v.family(style::semibold())).wrap());
+                });
                 ui.end_row();
             };
             egui::Grid::new(("diag", id)).num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
@@ -3467,6 +3495,9 @@ fn shortcut_text(ctx: &egui::Context, sc: &KeyboardShortcut) -> String {
     ctx.format_shortcut(sc).replace("Slash", "/")
 }
 
+/// Narrowest side panel that shows the link settings in full.
+const SIDE_MIN: f32 = 425.0;
+
 /// Simple / Expert / Custom, side by side; true when the choice changed.
 fn mode_buttons(ui: &mut egui::Ui, mode: &mut UiMode, lang: Lang) -> bool {
     let options = menu::MODES.map(|(m, fr, en, tip_fr, tip_en)| (m, lang.pick(fr, en), lang.pick(tip_fr, tip_en)));
@@ -3499,11 +3530,14 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
             None => ("", grey(), String::new(), grey()),
         }
     };
+    // width of the fields: what the icon and the label leave
+    let w = (ui.available_width() - 150.0).clamp(150.0, 270.0);
     let row = |ui: &mut egui::Ui, i: usize, label: &str, body: &mut dyn FnMut(&mut egui::Ui), note: Option<String>| {
         let (icon, col, auto_note, ncol) = status(i);
         style::status_icon(ui, icon, col);
         ui.add(egui::Label::new(RichText::new(label).color(grey())).wrap_mode(egui::TextWrapMode::Extend));
         ui.vertical(|ui| {
+            ui.set_max_width(w);
             ui.spacing_mut().item_spacing.y = 2.0;
             body(ui);
             let n = note.unwrap_or(auto_note);
@@ -3513,14 +3547,14 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
         });
         ui.end_row();
     };
-    egui::Grid::new(("cfg_form", id)).num_columns(3).spacing([10.0, 8.0]).show(ui, |ui| {
+    egui::Grid::new(("cfg_form", id)).num_columns(3).min_col_width(16.0).spacing([10.0, 8.0]).show(ui, |ui| {
         row(ui, i_link, tr("Liaison", "Link"), &mut |ui| {
             let label = match conn.link {
                 Link::Tcp => "Modbus TCP",
                 Link::RtuTcp => tr("RTU sur TCP (passerelle)", "RTU over TCP (gateway)"),
                 Link::Serial => tr("Série RTU (RS-485)", "Serial RTU (RS-485)"),
             };
-            egui::ComboBox::from_id_salt(("f_link", id)).width(270.0).selected_text(label).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(("f_link", id)).width(w).selected_text(label).show_ui(ui, |ui| {
                 ui.choice_value(&mut conn.link, Link::Tcp, "Modbus TCP");
                 ui.choice_value(&mut conn.link, Link::RtuTcp, tr("RTU sur TCP (passerelle)", "RTU over TCP (gateway)"));
                 ui.choice_value(&mut conn.link, Link::Serial, tr("Série RTU (RS-485)", "Serial RTU (RS-485)"));
@@ -3532,18 +3566,18 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
             let port_note = if detected && !conn.serial.is_empty() { Some(format!("{} · {}", conn.serial, tr("détecté sur cet ordinateur", "detected on this computer"))) } else { None };
             row(ui, i_a, tr("Port série", "Serial port"), &mut |ui| {
                 let shown = if conn.serial.is_empty() { "—".to_string() } else { pname(&conn.serial) };
-                egui::ComboBox::from_id_salt(("f_port", id)).width(270.0).selected_text(shown).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(("f_port", id)).width(w).selected_text(shown).show_ui(ui, |ui| {
                     for p in ports {
                         ui.choice_value(&mut conn.serial, p.clone(), pname(p));
                     }
                 });
                 if !detected {
-                    ui.add(egui::TextEdit::singleline(&mut conn.serial).align(egui::Align2::LEFT_CENTER).desired_width(270.0).hint_text("COM3, /dev/ttyUSB0…"));
+                    ui.add(egui::TextEdit::singleline(&mut conn.serial).align(egui::Align2::LEFT_CENTER).desired_width(w - 8.0).hint_text("COM3, /dev/ttyUSB0…"));
                 }
             }, port_note);
             row(ui, i_b, tr("Vitesse", "Speed"), &mut |ui| {
                 ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt(("f_baud", id)).width(170.0).selected_text(format!("{} baud", conn.baud)).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("f_baud", id)).width(w - 66.0).selected_text(format!("{} baud", conn.baud)).show_ui(ui, |ui| {
                         for b in [1200u32, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400] {
                             ui.choice_value(&mut conn.baud, b, format!("{b} baud"));
                         }
@@ -3557,7 +3591,7 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
             }, None);
         } else {
             row(ui, i_a, tr("Adresse IP ou nom", "IP address or name"), &mut |ui| {
-                ui.add(egui::TextEdit::singleline(&mut conn.host).align(egui::Align2::LEFT_CENTER).desired_width(270.0));
+                ui.add(egui::TextEdit::singleline(&mut conn.host).align(egui::Align2::LEFT_CENTER).desired_width(w - 8.0));
             }, None);
             row(ui, i_b, "Port", &mut |ui| {
                 ui.add(egui::DragValue::new(&mut conn.port).range(1..=65535));
@@ -3566,17 +3600,11 @@ fn conn_form(ui: &mut egui::Ui, conn: &mut Conn, ports: &[String], labels: &std:
         row(ui, i_unit, tr("Adresse esclave", "Slave address"), &mut |ui| {
             ui.add(egui::DragValue::new(&mut conn.unit).range(0..=255));
         }, None);
-        row(ui, i_to, tr("Délai de réponse (ms)", "Response timeout (ms)"), &mut |ui| {
+        row(ui, i_to, tr("Délai (ms)", "Timeout (ms)"), &mut |ui| {
             ui.add(egui::DragValue::new(&mut conn.timeout_ms).range(100..=10000).speed(10.0));
         }, None);
         row(ui, i_base, tr("Adresses", "Addresses"), &mut |ui| {
-            egui::Frame::new().stroke(egui::Stroke::new(1.0, pal.line)).corner_radius(8).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.horizontal(|ui| {
-                    ui.choice_value(&mut conn.address_base, 0, tr("Commence à 0", "Starts at 0"));
-                    ui.choice_value(&mut conn.address_base, 1, tr("Commence à 1", "Starts at 1"));
-                });
-            });
+            aqua::segments(ui, &mut conn.address_base, &[(0, tr("Commence à 0", "Starts at 0"), tr("L'adresse saisie est envoyée telle quelle", "The address you type is sent as is")), (1, tr("Commence à 1", "Starts at 1"), tr("Regbee envoie l'adresse saisie moins 1", "Regbee sends the address you type minus 1"))]);
         }, Some(tr("Convention Modbus : l'adresse saisie est envoyée telle quelle. Si les valeurs sont décalées d'un cran, essaie « Commence à 1 ».", "Modbus convention: the address you type is sent as is. If values are off by one, try “Starts at 1”.").to_string()));
     });
 }
@@ -3833,7 +3861,7 @@ impl eframe::App for App {
         let shown = self.selected.is_some() && (self.side == Some(Side::Link) || (self.side == Some(Side::Row) && self.raw_dlg.is_some()));
         // on a small screen the side panel takes the place of the device list, not of the table
         let width = ui.available_width();
-        let room = width >= 1160.0 || !shown;
+        let room = width >= 1200.0 || !shown;
         if self.side_open && room {
             egui::Panel::left("devices")
                 .default_size(222.0)
@@ -3846,8 +3874,8 @@ impl eframe::App for App {
         }
         if shown {
             egui::Panel::right("side")
-                .default_size(380.0)
-                .size_range(330.0..=(width - if self.side_open && room { 780.0 } else { 580.0 }).clamp(330.0, 620.0))
+                .default_size(SIDE_MIN)
+                .size_range(SIDE_MIN..=(width - if self.side_open && room { 755.0 } else { 535.0 }).clamp(SIDE_MIN, 620.0))
                 .frame(egui::Frame::new().fill(pal.bg).inner_margin(egui::Margin { left: 14, right: 6, top: 10, bottom: 6 }))
                 .show(ui, |ui| self.side_ui(ui));
         }
